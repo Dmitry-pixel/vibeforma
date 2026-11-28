@@ -258,6 +258,34 @@ def test_a_capital_after_a_protected_span_still_works():
         "\u0421\u043c\u043e\u0442\u0440\u0438 `file_name.py`. \u0413\u043e\u0442\u043e\u0432\u043e")
 
 
+# -- the dot inside an abbreviation opens no sentence (card-370 F3) ---------
+def test_a_dot_inside_a_cyrillic_abbreviation_changes_nothing():
+    # "It i.e. an example." and "It etc. and so on an example."
+    abbr = ("\u042d\u0442\u043e \u0442.\u0435. "
+            "\u043f\u0440\u0438\u043c\u0435\u0440.")
+    assert textclean.apply(abbr, {"text_cleanup": True}) == (abbr, 0)
+    chain = ("\u042d\u0442\u043e \u0442.\u0434. \u0438 \u0442.\u043f. "
+             "\u043f\u0440\u0438\u043c\u0435\u0440.")
+    assert textclean.apply(chain, {"text_cleanup": True}) == (chain, 0)
+
+
+def test_a_latin_abbreviation_dot_changes_nothing_mid_sentence():
+    # "e.g." and "i.e." are abbreviations: neither dot starts a new sentence
+    text = "e.g. this is it. i.e. fine"
+    result = textclean.apply(text, {"text_cleanup": True})[0]
+    assert "This" not in result
+    assert "Fine" not in result
+
+
+def test_a_real_sentence_end_after_an_abbreviation_still_capitalizes():
+    # "I love i.e. juice. bye" -- only the text start and "bye" change
+    text = ("\u044f \u043b\u044e\u0431\u043b\u044e \u0442.\u0435. "
+            "\u0441\u043e\u043a\u0430. \u043f\u043e\u043a\u0430")
+    expected = ("\u042f \u043b\u044e\u0431\u043b\u044e \u0442.\u0435. "
+                "\u0441\u043e\u043a\u0430. \u041f\u043e\u043a\u0430")
+    assert textclean.apply(text, {"text_cleanup": True})[0] == expected
+
+
 # -- protection -------------------------------------------------------------
 
 

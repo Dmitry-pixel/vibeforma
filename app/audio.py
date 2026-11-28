@@ -31,6 +31,14 @@ CONTINUOUS_PAUSE_MS = 400
 CONTINUOUS_MIN_S = 1.0
 CONTINUOUS_OVERLAP_S = 0.3
 CONTINUOUS_HARD_MAX_S = 240.0
+# How long stop() lets an in-flight chunk handoff settle before it finalizes
+# the take (card-354 F1). The cut removes the chunk from the live buffer
+# before the receiver sees it, and a rejection can only restore it while the
+# take is still open: without this wait stop() drains past a piece the
+# receiver is about to reject and the speech is lost. The budget includes the
+# thread joins, so a receiver that never answers cannot stall the stop
+# hotkey beyond it.
+CHUNK_HANDOFF_WAIT_S = 4.0
 # System audio: the loopback is captured at the output's native rate and goes
 # through the same Resampler. 48 kHz is the shared-mode mix format on Windows.
 SYSTEM_RATE = 48000
@@ -42,6 +50,25 @@ SYSTEM_BLOCK = SYSTEM_RATE * FRAME_MS // 1000
 # partial recognition runs at most this often, never on every partial_every_s.
 SYSTEM_BUFFER_S = 30.0
 SYSTEM_PARTIAL_EVERY_S = 4.0
+# Take limits the monitor compares against a float; a hand-edited config.json
+# can carry a string in their place, so they are read through _limit_number
+# (card-354 F5). The values match the config defaults.
+MAX_RECORD_S_DEFAULT = 120.0
+SILENCE_MS_DEFAULT = 2000.0
+
+
+def _limit_number(cfg, key, default):
+    """One numeric take limit, the setting as a float or the default.
+
+    A string where a number belongs makes the monitor's ``elapsed >= ...``
+    raise, the exception is swallowed per frame, and the auto-stop silently
+    never fires while the log fills with a traceback (card-354 F5). Coerce
+    like partial_every_s does and fall back when the value is not a number.
+    """
+    try:
+        return float(cfg.get(key, default))
+    except (TypeError, ValueError):
+        return float(default)
 
 
 class Resampler:
@@ -269,6 +296,12 @@ class Recorder:
         # Set under _lock when stop() drains the buffer: a monitor still
         # inside a slow chunk handoff must leave the drained buffer alone.
         self._drained = False
+        # Set while no chunk is with the receiver, cleared for the duration
+        # of a handoff: those frames live in neither buffer, and stop() waits
+        # on this so a rejected piece is restored before the final drain
+        # (card-354 F1).
+        self._handoff_done = threading.Event()
+        self._handoff_done.set()
         self._stream = None
         self._monitor = None
         self._stop_evt = threading.Event()
@@ -499,6 +532,7 @@ class Recorder:
 
     def stop(self):
         """Stop and return the buffer (float32, 16 kHz mono) or None."""
+        t_stop = time.monotonic()
         self._stop_evt.set()
         # Close the take's generation before anything else: a partial thread
         # that outlives this stop() must never publish into the next take.
@@ -512,6 +546,19 @@ class Recorder:
             self._system_thread.join(timeout=2.0)
         if self._monitor:
             self._monitor.join(timeout=2.0)
+        # A chunk still with a receiver lives in neither buffer: the cut took
+        # it out of _frames, and only an unresolved handoff keeps it out of
+        # the drain below. Wait out the rest of the settle budget so a
+        # rejected piece is back in the live buffer before stop() finalizes
+        # the take (card-354 F1). The joins above already consumed part of
+        # the budget, so the whole wait stays bounded by CHUNK_HANDOFF_WAIT_S.
+        if not self._handoff_done.wait(
+                timeout=max(0.0, CHUNK_HANDOFF_WAIT_S
+                            - (time.monotonic() - t_stop))):
+            self.log.info(
+                "Chunk handoff unresolved after %.1f s: the final buffer "
+                "excludes the chunk still with the receiver",
+                CHUNK_HANDOFF_WAIT_S)
         if self._stream:
             stream, self._stream = self._stream, None
             # PortAudio raises a mix of errors on a dead stream; close() must
@@ -713,28 +760,45 @@ class Recorder:
             self._voice_end = 0
             self._quiet_samples = self._chunk_samples
             self._voiced_samples = 0
-        chunk = np.concatenate(chunk_frames)
-        accepted = True
-        if self.on_chunk is not None:
-            try:
-                accepted = self.on_chunk(chunk) is not False
-            except Exception as e:  # noqa: BLE001 - the take must keep going
-                self.log.warning("Chunk handoff failed: %s", e)
-                accepted = False
-        if accepted:
-            if self._keep_take:
-                with self._lock:
-                    if not self._drained:
-                        self._take_frames.extend(
-                            chunk_frames[:count - keep_count])
-            return
-        self._chunk_deferred = True
-        with self._lock:
-            if self._drained:
+            # From here the chunk lives only with the receiver: mark the take
+            # unsettled so stop() waits for the outcome before it drains
+            # (card-354 F1).
+            self._handoff_done.clear()
+        try:
+            chunk = np.concatenate(chunk_frames)
+            accepted = True
+            if self.on_chunk is not None:
+                try:
+                    accepted = self.on_chunk(chunk) is not False
+                except Exception as e:  # noqa: BLE001 - the take must keep going
+                    self.log.warning("Chunk handoff failed: %s", e)
+                    accepted = False
+            if accepted:
+                if self._keep_take:
+                    with self._lock:
+                        if not self._drained:
+                            self._take_frames.extend(
+                                chunk_frames[:count - keep_count])
                 return
-            self._frames = chunk_frames + rest
-            (self._chunk_samples, self._voice_end,
-             self._quiet_samples, self._voiced_samples) = prev
+            self._chunk_deferred = True
+            with self._lock:
+                if self._drained:
+                    # stop() waited CHUNK_HANDOFF_WAIT_S for this handoff and
+                    # finalized the take without it: the receiver outlived
+                    # the settle window and said no. These frames are in no
+                    # buffer anymore, so the piece is gone from the text and
+                    # the history. Name the loss instead of claiming the
+                    # chunk was kept (card-354 F1).
+                    self.log.warning(
+                        "Continuous chunk lost: %.0f s were still with a "
+                        "receiver that outlived the stop wait",
+                        len(chunk_frames) * FRAME / SAMPLE_RATE)
+                    return
+                self._frames = chunk_frames + rest
+                (self._chunk_samples, self._voice_end,
+                 self._quiet_samples, self._voiced_samples) = prev
+        finally:
+            self._handoff_done.set()
 
     def _drop_buffer(self):
         with self._lock:
@@ -785,14 +849,17 @@ class Recorder:
             return
         now = time.monotonic()
         elapsed = now - self._t_start
-        if not self._continuous and elapsed >= self.cfg["max_record_s"]:
+        max_record_s = _limit_number(self.cfg, "max_record_s",
+                                     MAX_RECORD_S_DEFAULT)
+        if not self._continuous and elapsed >= max_record_s:
             self._auto_stop("limit")
             return
+        silence_ms = _limit_number(self.cfg, "silence_ms", SILENCE_MS_DEFAULT)
         if (
             self.cfg.get("auto_stop")
             and self._has_speech
             and self._t_last_voice is not None
-            and (now - self._t_last_voice) * 1000.0 >= self.cfg["silence_ms"]
+            and (now - self._t_last_voice) * 1000.0 >= silence_ms
         ):
             self._auto_stop("silence")
 

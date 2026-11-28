@@ -41,6 +41,7 @@ from .pipe import pipe_name
 
 HTTP_MAX_BODY = 10 * 1000 * 1000   # bytes accepted for one request
 HTTP_MIN_INTERVAL_S = 1.0          # one request per second
+HTTP_BODY_CHUNK = 64 * 1024        # bytes held per read of a streamed upload
 HTTP_TOKEN_HEADER = "X-VibeForma-Token"  # noqa: S105 - a header name
 FILE_FORMATS = ("txt", "json", "srt", "vtt")
 BEARER_PREFIX = "Bearer "   # Authorization: Bearer <http_token>
@@ -82,6 +83,18 @@ def location_path() -> str:
     return str(target)
 
 
+def _int_limit(value: Any, default: int) -> int:
+    """A numeric config limit with the API's own coercion.
+
+    config.json is edited by hand, so a typo must not interrupt startup: the
+    value is published as an int or as the default, like max_mb() does.
+    """
+    try:
+        return int(value or default)
+    except (TypeError, ValueError):
+        return default
+
+
 def publish_location(log: Any = None, *, port: int | None = None,
                      api: str | None = None, cfg: dict[str, Any] | None = None,
                      name: str | None = None,
@@ -116,9 +129,9 @@ def publish_location(log: Any = None, *, port: int | None = None,
         "file_mode": bool(pipe_started),
         "formats": list(FILE_FORMATS),
         "languages": list(LANG_NAMES),
-        "max_file_mb": int(cfg.get("file_max_mb") or 4096),
-        "max_file_s": int(cfg.get("file_max_s") or 6 * 3600),
-        "max_sync_s": int(cfg.get("file_max_sync_s") or 900),
+        "max_file_mb": _int_limit(cfg.get("file_max_mb"), 4096),
+        "max_file_s": _int_limit(cfg.get("file_max_s"), 6 * 3600),
+        "max_sync_s": _int_limit(cfg.get("file_max_sync_s"), 900),
     }
     if pipe_started:
         payload["pipe"] = name or pipe_name()
@@ -144,15 +157,21 @@ def _is_addr_in_use(error: OSError) -> bool:
         errno.EADDRINUSE, 10048)
 
 
-def _parse_multipart(body: bytes, content_type: str) -> dict[str, tuple[str, bytes]]:
-    """Parse multipart/form-data with the stdlib: field -> (filename, bytes).
+def _multipart_header(content_type: str) -> bytes:
+    """The synthetic MIME header that turns a raw body into a message."""
+    return ("Content-Type: " + content_type + "\r\n"
+            "MIME-Version: 1.0\r\n\r\n").encode("utf-8")
 
-    A plain form field has an empty filename. No new dependency and no
-    streaming: the body is already capped by the caller.
+
+def _parse_multipart_file(path: str) -> dict[str, tuple[str, bytes]]:
+    """Parse a streamed multipart body from its temp file: field -> (name, bytes).
+
+    The body reached the disk in bounded pieces (``_body_file``) with the MIME
+    header written ahead of it, so the socket read never allocates it whole.
+    A plain form field has an empty filename.
     """
-    header = ("Content-Type: " + content_type + "\r\n"
-              "MIME-Version: 1.0\r\n\r\n").encode("utf-8")
-    message = BytesParser(policy=policy.HTTP).parsebytes(header + body)
+    with open(path, "rb") as fp:
+        message = BytesParser(policy=policy.HTTP).parse(fp)
     fields: dict[str, tuple[str, bytes]] = {}
     if not message.is_multipart():
         raise ValueError("not multipart/form-data")
@@ -221,7 +240,14 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             log.warning("HTTP API: token could not be saved (%s) — refusing "
                         "to start", e)
             return None
+    # The header arrives decoded with surrogate escapes, and compare_digest
+    # refuses non-ASCII str: both sides are kept as raw bytes so any wrong
+    # token, ASCII or not, answers 401 instead of raising TypeError.
+    token_bytes = token.encode("utf-8", "surrogateescape")
     last_call = [0.0]
+    # One guard for the rate slot and the idle->processing transition: the
+    # check and the claim happen as one step, before any body is read.
+    call_slot = threading.Lock()
 
     def max_mb() -> int:
         try:
@@ -290,7 +316,8 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 auth = self.headers.get("Authorization", "")
                 if auth.lower().startswith(BEARER_PREFIX.lower()):
                     given = auth[len(BEARER_PREFIX):].strip()
-            return bool(given) and hmac.compare_digest(given, token)
+            return bool(given) and hmac.compare_digest(
+                given.encode("utf-8", "surrogateescape"), token_bytes)
 
         def _json(self, code: int, payload: dict[str, Any],
                   headers: dict[str, str] | None = None) -> None:
@@ -339,8 +366,16 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                         remaining -= len(chunk)
             self.send_error(code, message)
 
-        def _body(self, limit: int) -> bytes | None:
-            """The request body, or None after an answered refusal."""
+        def _body_file(self, limit: int,
+                       content_type: str | None = None) -> str | None:
+            """The request body streamed into a temp file in bounded pieces.
+
+            Returns the path (the caller removes it) or None after an answered
+            refusal. The declared limit is checked before the first read and
+            one chunk (HTTP_BODY_CHUNK) is all that ever sits in memory. When
+            ``content_type`` is given, the synthetic MIME header is written
+            ahead of the body so the file is a parseable multipart message.
+            """
             try:
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
@@ -351,7 +386,37 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             if length > limit:
                 self._reject(413, f"body is larger than {limit} bytes")
                 return None
-            return self.rfile.read(length)
+            header = b""
+            if content_type is not None:
+                try:
+                    header = _multipart_header(content_type)
+                except UnicodeEncodeError as e:
+                    self._json(400, {"ok": False,
+                                     "error": f"bad multipart: {e}"})
+                    return None
+            try:
+                fd, path = tempfile.mkstemp(prefix="_http_body_", dir=LOG_DIR)
+            except OSError as e:
+                self._json(500, {"ok": False, "error": str(e)})
+                return None
+            try:
+                remaining = length
+                with os.fdopen(fd, "wb") as f:
+                    if header:
+                        f.write(header)
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(HTTP_BODY_CHUNK,
+                                                    remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+            except OSError as e:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+                self._json(500, {"ok": False, "error": str(e)})
+                return None
+            return path
 
         # -- GET --------------------------------------------------------
         def do_GET(self) -> None:
@@ -488,22 +553,35 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             if length > HTTP_MAX_BODY:
                 self._reject(413, "body is larger than 10 MB")
                 return
-            now = time.monotonic()
-            if now - last_call[0] < HTTP_MIN_INTERVAL_S:
-                self._reject(429, "one request per second")
-                return
-            last_call[0] = now
-            if svc.state != STATE_IDLE:
-                self._reject(409)
-                return
             tmp = ""
+            claimed = False
             try:
-                data = self.rfile.read(length)
+                # The rate slot and the idle->processing transition are one
+                # guarded step, taken before the body is read: a concurrent
+                # request can neither skip the gate nor enter while the state
+                # is still being served.
+                refused = 0
+                with call_slot:
+                    now = time.monotonic()
+                    if now - last_call[0] < HTTP_MIN_INTERVAL_S:
+                        refused = 429
+                    elif svc.state != STATE_IDLE:
+                        refused = 409
+                    else:
+                        last_call[0] = now
+                        set_state(STATE_PROCESSING)
+                        claimed = True
+                if refused == 429:
+                    self._reject(429, "one request per second")
+                    return
+                if refused == 409:
+                    self._reject(409)
+                    return
                 fd, tmp = tempfile.mkstemp(prefix="_http_in_", suffix=".wav",
                                            dir=LOG_DIR)
+                data = self.rfile.read(length)
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
-                set_state(STATE_PROCESSING)
                 import audio as audio_mod
                 audio = audio_mod.load_wav_16k(tmp)
                 text = svc.asr.transcribe(audio)
@@ -515,7 +593,8 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 if tmp:
                     with contextlib.suppress(OSError):
                         os.remove(tmp)
-                set_state(STATE_IDLE)
+                if claimed:
+                    set_state(STATE_IDLE)
 
         def _openai(self) -> None:
             if not self._authorized():
@@ -524,127 +603,134 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             if jobs_queue() is None or getattr(svc, "asr", None) is None:
                 self._not_ready()
                 return
-            body = self._body(max_mb() * 1024 * 1024)
-            if body is None:
-                return
             ctype = self.headers.get("Content-Type") or ""
+            body_path = self._body_file(max_mb() * 1024 * 1024, ctype)
+            if body_path is None:
+                return
             try:
-                fields = _parse_multipart(body, ctype)
-            except (ValueError, TypeError) as e:
-                self._json(400, {"ok": False, "error": f"bad multipart: {e}"})
-                return
-            if "file" not in fields or not fields["file"][1]:
-                self._json(400, {"ok": False, "error": "file field is missing"})
-                return
-            import asr as asr_mod
-            try:
-                asr_mod.check_model(_form_text(fields, "model", ""),
-                                    str(cfg.get("model") or ""))
-            except asr_mod.ModelNotInstalled as e:
-                self._json(400, {"ok": False, "error": str(e)})
-                return
-            prompt = _form_text(fields, "prompt", "")
-            if len(prompt) > PROMPT_MAX_CHARS:
-                self._json(400, {"ok": False,
-                                 "error": (f"prompt is longer than "
-                                           f"{PROMPT_MAX_CHARS} characters")})
-                return
-            raw_temperature = _form_text(fields, "temperature", "")
-            temperature = None
-            if raw_temperature:
                 try:
-                    temperature = float(raw_temperature)
-                except ValueError:
+                    fields = _parse_multipart_file(body_path)
+                except (ValueError, TypeError) as e:
                     self._json(400, {"ok": False,
-                                     "error": "temperature must be a number"})
+                                     "error": f"bad multipart: {e}"})
                     return
-                if not 0.0 <= temperature <= 1.0:
+                if "file" not in fields or not fields["file"][1]:
                     self._json(400, {"ok": False,
-                                     "error": "temperature must be 0.0..1.0"})
+                                     "error": "file field is missing"})
                     return
-            fmt = (_form_text(fields, "response_format", "json") or "json").lower()
-            if fmt == "verbose_json":
-                fmt = "json"
-            if fmt not in ("json", "text", "srt", "vtt"):
-                self._json(400, {"ok": False, "error": "unknown response_format"})
-                return
-            language = _form_text(fields, "language", "")
-            clip = _form_text(fields, "clip_timestamps", "")
-            try:
-                clip = asr_mod.format_clip_timestamps(
-                    asr_mod.parse_clip_timestamps(clip))
-            except ValueError as e:
-                self._json(400, {"ok": False, "error": str(e)})
-                return
-            granularities = " ".join((
-                _form_text(fields, "timestamp_granularities[]", ""),
-                _form_text(fields, "timestamp_granularities", ""),
-            )).replace(",", " ")
-            words_on = bool(_form_bool(fields, "word_timestamps"))
-            if "word" in granularities.lower().split():
-                words_on = True
-            if not service_idle():
-                self._json(409, {"ok": False, "error": "dictation in progress"})
-                return
-            filename, data = fields["file"]
-            suffix = os.path.splitext(filename)[1] or ".bin"
-            tmp = ""
-            try:
-                fd, tmp = tempfile.mkstemp(prefix="_file_in_", suffix=suffix,
-                                           dir=LOG_DIR)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
+                import asr as asr_mod
                 try:
-                    audio, duration = asr_mod.decode_audio_file(
-                        tmp, log, max_s=max_sync_s())
-                except asr_mod.FileTooLong as e:
-                    self._json(413, {
-                        "ok": False,
-                        "error": (f"file is {e.duration:.0f} s; the synchronous "
-                                  f"limit is file_max_sync_s="
-                                  f"{max_sync_s():.0f} s — post it to "
-                                  "/jobs instead"),
-                        "job_endpoint": "/jobs",
-                    })
+                    asr_mod.check_model(_form_text(fields, "model", ""),
+                                        str(cfg.get("model") or ""))
+                except asr_mod.ModelNotInstalled as e:
+                    self._json(400, {"ok": False, "error": str(e)})
                     return
-                segments = list(svc.asr.transcribe_array(
-                    audio, duration, language=language or None,
-                    initial_prompt=prompt or None, temperature=temperature,
-                    word_timestamps=words_on,
-                    clip_timestamps=clip or None))
-                meta = {"language": language, "model": actual_model(),
-                        "duration": duration}
-                if fmt == "json":
-                    verbose = _form_text(fields, "response_format", "") == "verbose_json"
-                    if verbose:
-                        from transcript import to_json
-                        self._text(200, to_json(segments, meta),
-                                   FILE_CONTENT_TYPES["json"])
-                    else:
+                prompt = _form_text(fields, "prompt", "")
+                if len(prompt) > PROMPT_MAX_CHARS:
+                    self._json(400, {"ok": False,
+                                     "error": (f"prompt is longer than "
+                                               f"{PROMPT_MAX_CHARS} characters")})
+                    return
+                raw_temperature = _form_text(fields, "temperature", "")
+                temperature = None
+                if raw_temperature:
+                    try:
+                        temperature = float(raw_temperature)
+                    except ValueError:
+                        self._json(400, {"ok": False,
+                                         "error": "temperature must be a number"})
+                        return
+                    if not 0.0 <= temperature <= 1.0:
+                        self._json(400, {"ok": False,
+                                         "error": "temperature must be 0.0..1.0"})
+                        return
+                fmt = (_form_text(fields, "response_format", "json")
+                       or "json").lower()
+                if fmt == "verbose_json":
+                    fmt = "json"
+                if fmt not in ("json", "text", "srt", "vtt"):
+                    self._json(400, {"ok": False,
+                                     "error": "unknown response_format"})
+                    return
+                language = _form_text(fields, "language", "")
+                clip = _form_text(fields, "clip_timestamps", "")
+                try:
+                    clip = asr_mod.format_clip_timestamps(
+                        asr_mod.parse_clip_timestamps(clip))
+                except ValueError as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                    return
+                granularities = " ".join((
+                    _form_text(fields, "timestamp_granularities[]", ""),
+                    _form_text(fields, "timestamp_granularities", ""),
+                )).replace(",", " ")
+                words_on = bool(_form_bool(fields, "word_timestamps"))
+                if "word" in granularities.lower().split():
+                    words_on = True
+                if not service_idle():
+                    self._json(409, {"ok": False,
+                                     "error": "dictation in progress"})
+                    return
+                filename, data = fields["file"]
+                suffix = os.path.splitext(filename)[1] or ".bin"
+                tmp = ""
+                try:
+                    fd, tmp = tempfile.mkstemp(prefix="_file_in_",
+                                               suffix=suffix, dir=LOG_DIR)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+                    try:
+                        audio, duration = asr_mod.decode_audio_file(
+                            tmp, log, max_s=max_sync_s())
+                    except asr_mod.FileTooLong as e:
+                        self._json(413, {
+                            "ok": False,
+                            "error": (f"file is {e.duration:.0f} s; the "
+                                      f"synchronous limit is file_max_sync_s="
+                                      f"{max_sync_s():.0f} s — post it to "
+                                      "/jobs instead"),
+                            "job_endpoint": "/jobs",
+                        })
+                        return
+                    segments = list(svc.asr.transcribe_array(
+                        audio, duration, language=language or None,
+                        initial_prompt=prompt or None, temperature=temperature,
+                        word_timestamps=words_on,
+                        clip_timestamps=clip or None))
+                    meta = {"language": language, "model": actual_model(),
+                            "duration": duration}
+                    if fmt == "json":
+                        verbose = (_form_text(fields, "response_format", "")
+                                   == "verbose_json")
+                        if verbose:
+                            from transcript import to_json
+                            self._text(200, to_json(segments, meta),
+                                       FILE_CONTENT_TYPES["json"])
+                        else:
+                            from transcript import Transcript
+                            self._json(200, {"text": Transcript(segments).text})
+                    elif fmt == "text":
                         from transcript import Transcript
-                        self._json(200, {"text": Transcript(segments).text})
-                elif fmt == "text":
-                    from transcript import Transcript
-                    self._text(200, Transcript(segments).text,
-                               "text/plain; charset=utf-8")
-                else:
-                    from transcript import render
-                    self._text(200, render(segments, fmt, meta),
-                               FILE_CONTENT_TYPES[fmt])
-            except Exception as e:  # report, never crash the server
-                log.exception("HTTP file transcription error: %s", e)
-                self._json(500, {"ok": False, "error": str(e)})
+                        self._text(200, Transcript(segments).text,
+                                   "text/plain; charset=utf-8")
+                    else:
+                        from transcript import render
+                        self._text(200, render(segments, fmt, meta),
+                                   FILE_CONTENT_TYPES[fmt])
+                except Exception as e:  # report, never crash the server
+                    log.exception("HTTP file transcription error: %s", e)
+                    self._json(500, {"ok": False, "error": str(e)})
+                finally:
+                    if tmp:
+                        with contextlib.suppress(OSError):
+                            os.remove(tmp)
             finally:
-                if tmp:
-                    with contextlib.suppress(OSError):
-                        os.remove(tmp)
+                with contextlib.suppress(OSError):
+                    os.remove(body_path)
 
         def _create_job(self) -> None:
             if not self._authorized():
                 self._reject(401, "missing or wrong token")
-                return
-            body = self._body(max_mb() * 1024 * 1024)
-            if body is None:
                 return
             ctype = self.headers.get("Content-Type") or ""
             multipart = ctype.split(";")[0].strip().lower().startswith(
@@ -659,34 +745,46 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             data = b""
             source = ""
             temporary = False
-            try:
-                if multipart:
-                    fields = _parse_multipart(body, ctype)
-                    if "file" not in fields:
-                        self._json(400, {"ok": False,
-                                         "error": "file field is missing"})
-                        return
-                    filename, data = fields["file"]
-                    language = _form_text(fields, "language", "")
-                    model = _form_text(fields, "model", "")
-                    formats = [f.strip().lower() for f in
-                               _form_text(fields, "formats", "").replace(
-                                   " ", ",").split(",") if f.strip()]
-                    prompt = _form_text(fields, "prompt", "")
-                    word_ts = _form_bool(fields, "word_timestamps")
-                    clip_value = _form_text(fields, "clip_timestamps", "")
-                else:
-                    payload = json.loads(body.decode("utf-8"))
-                    source = str(payload.get("path") or "")
-                    language = str(payload.get("language") or "")
-                    model = str(payload.get("model") or "")
-                    formats = [str(f).lower() for f in payload.get("formats") or []]
-                    prompt = str(payload.get("prompt") or "")
-                    word_ts = _json_bool(payload.get("word_timestamps"))
-                    clip_value = payload.get("clip_timestamps")
-            except (ValueError, TypeError, KeyError) as e:
-                self._json(400, {"ok": False, "error": str(e)})
+            body_path = self._body_file(max_mb() * 1024 * 1024,
+                                        ctype if multipart else None)
+            if body_path is None:
                 return
+            try:
+                try:
+                    if multipart:
+                        fields = _parse_multipart_file(body_path)
+                        if "file" not in fields:
+                            self._json(400, {"ok": False,
+                                             "error": "file field is missing"})
+                            return
+                        filename, data = fields["file"]
+                        language = _form_text(fields, "language", "")
+                        model = _form_text(fields, "model", "")
+                        formats = [f.strip().lower() for f in
+                                   _form_text(fields, "formats", "").replace(
+                                       " ", ",").split(",") if f.strip()]
+                        prompt = _form_text(fields, "prompt", "")
+                        word_ts = _form_bool(fields, "word_timestamps")
+                        clip_value = _form_text(fields, "clip_timestamps", "")
+                    else:
+                        with open(body_path, "rb") as fp:
+                            payload = json.loads(fp.read().decode("utf-8"))
+                        if not isinstance(payload, dict):
+                            raise ValueError("JSON body is not an object")
+                        source = str(payload.get("path") or "")
+                        language = str(payload.get("language") or "")
+                        model = str(payload.get("model") or "")
+                        formats = [str(f).lower()
+                                   for f in payload.get("formats") or []]
+                        prompt = str(payload.get("prompt") or "")
+                        word_ts = _json_bool(payload.get("word_timestamps"))
+                        clip_value = payload.get("clip_timestamps")
+                except (ValueError, TypeError, KeyError) as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                    return
+            finally:
+                with contextlib.suppress(OSError):
+                    os.remove(body_path)
             if len(prompt) > PROMPT_MAX_CHARS:
                 self._json(400, {"ok": False,
                                  "error": (f"prompt is longer than "
@@ -700,12 +798,41 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 self._json(400, {"ok": False, "error": str(e)})
                 return
             if multipart:
+                # The copy sits in the same error boundary as the neighbouring
+                # /v1 path: a full disk or an unusable client suffix answers a
+                # JSON error, and a half-written copy is removed, not leaked.
                 suffix = os.path.splitext(filename)[1] or ".bin"
-                fd, source = tempfile.mkstemp(prefix="_file_job_",
-                                              suffix=suffix, dir=LOG_DIR)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
+                try:
+                    fd, source = tempfile.mkstemp(prefix="_file_job_",
+                                                  suffix=suffix, dir=LOG_DIR)
+                except OSError as e:
+                    log.exception("HTTP job copy failed: %s", e)
+                    self._json(500, {"ok": False, "error": str(e)})
+                    return
                 temporary = True
+                try:
+                    stream = os.fdopen(fd, "wb")
+                except OSError as e:
+                    # fdopen failed: the descriptor is still unowned here.
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                    log.exception("HTTP job copy failed: %s", e)
+                    self._json(500, {"ok": False, "error": str(e)})
+                    return
+                try:
+                    with stream:
+                        stream.write(data)
+                except OSError as e:
+                    # The with-block already closed the stream: removing the
+                    # descriptor again could close a number another thread
+                    # has just been given.
+                    with contextlib.suppress(OSError):
+                        os.remove(source)
+                    source = ""
+                    temporary = False
+                    log.exception("HTTP job copy failed: %s", e)
+                    self._json(500, {"ok": False, "error": str(e)})
+                    return
             queue = jobs_queue()
             if queue is None:
                 if temporary and source:
@@ -743,17 +870,29 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             if not self._authorized():
                 self._reject(401, "missing or wrong token")
                 return
-            job_id = [p for p in route.split("/") if p][1]
+            parts = [p for p in route.split("/") if p]
+            if len(parts) < 2:
+                # /jobs/ names no job: 404 before indexing, as _get_job does.
+                self._reject(404)
+                return
+            job_id = parts[1]
             queue = jobs_queue()
             if queue is None:
                 self._not_ready()
                 return
-            if queue.get(job_id) is None:
+            job = queue.get(job_id)
+            if job is None:
                 self._reject(404, "job not found")
                 return
             if not queue.cancel(job_id):
                 self._json(409, {"ok": False, "error": "job is already finished"})
                 return
+            # A job cancelled in the queue never reaches the worker, so its
+            # cleanup never fires: the upload copy goes with the cancel.
+            source = str(getattr(job, "source", "") or "")
+            if getattr(job, "temporary", False) and source:
+                with contextlib.suppress(OSError):
+                    os.remove(source)
             self._json(200, {"ok": True, "job_id": job_id})
 
         def log_message(self, fmt: str, *args: Any) -> None:

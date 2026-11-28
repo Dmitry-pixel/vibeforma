@@ -15,6 +15,7 @@ except Exception:  # noqa: BLE001 - init fails on a host with no audio server
 import audio
 import numpy as np
 from vibeforma import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING
+from vibeforma import service as service_mod
 from vibeforma.service import Service, join_chunks
 
 LOG = logging.getLogger("test_continuous")
@@ -326,3 +327,171 @@ def test_a_cancelled_take_never_writes_into_the_next_one():
     assert svc.live.get("partial", "") == ""
     assert svc._chunk_texts == []
     assert svc._chunk_segments == []
+
+
+# -- the take over: one owner, no leaked test mode -------------------------
+
+class _DroppedRecorder:
+    """A recorder a cancel can stop; it keeps no speech."""
+
+    def __init__(self):
+        self.stopped = False
+
+    def had_speech(self):
+        return False
+
+    def stop(self):
+        self.stopped = True
+        return np.zeros(0, dtype=np.float32)
+
+
+def test_a_cancelled_mic_test_never_eats_the_next_phrase(monkeypatch):
+    """F24: Esc during the test must reset the flag like _finish_mic_test."""
+    svc = _service()
+    asr = _Asr(["next usual phrase"])
+    svc.asr = asr
+    inserts = _fake_insert(monkeypatch)
+    svc.state = STATE_RECORDING
+    svc._test_mode = True
+    svc.live["test_text"] = "half a check"
+    svc.live["test_state"] = "recording"
+    rec = _DroppedRecorder()
+    svc.recorder = rec
+
+    svc.cancel_recording()
+
+    assert rec.stopped
+    assert svc._test_mode is False
+    assert svc.live["test_state"] != "recording"
+
+    # The next phrase is an ordinary dictation again: it reaches the field.
+    svc.state = STATE_PROCESSING
+    svc._transcribe_worker(np.zeros(SR, dtype=np.float32), _TailRecorder(),
+                           None)
+
+    assert inserts == ["next usual phrase"]
+    assert svc.live["test_state"] != "recording"
+
+
+class _BoomAsr:
+    """An engine that dies on the phrase, as a broken driver does."""
+
+    last_segments = []
+
+    def transcribe(self, samples, verbose=True, *, partial=False):
+        raise RuntimeError("engine down")
+
+
+def test_a_mic_test_recognition_error_releases_the_test_mode():
+    """F24: the error exit of the worker ends the test too."""
+    svc = _service()
+    svc.asr = _BoomAsr()
+    svc.state = STATE_PROCESSING
+    svc._test_mode = True
+    svc.live["test_text"] = ""
+    svc.live["test_state"] = "recording"
+
+    svc._transcribe_worker(np.zeros(SR, dtype=np.float32), _TailRecorder(),
+                           None)
+
+    assert svc._test_mode is False
+    assert svc.live["test_state"] == "error"
+    assert svc.state == STATE_IDLE
+
+
+class _GatedStopRecorder:
+    """A recorder whose stop() parks until the test releases it."""
+
+    def __init__(self):
+        self.stopping = threading.Event()
+        self.release = threading.Event()
+        self.stops = 0
+
+    def had_speech(self):
+        return False
+
+    def stop(self):
+        self.stops += 1
+        self.stopping.set()
+        assert self.release.wait(5.0)
+        return np.zeros(0, dtype=np.float32)
+
+
+def test_a_second_stop_during_a_slow_stop_is_a_no_op():
+    """F26: only the transition's owner sets the state, after its handling."""
+    svc = _service()
+    svc.state = STATE_RECORDING
+    svc.live["record_started"] = 1234.5
+    svc.recorder = _GatedStopRecorder()
+    rec = svc.recorder
+
+    owner = threading.Thread(target=svc.stop_recording, args=("manual",),
+                             daemon=True)
+    owner.start()
+    assert rec.stopping.wait(5.0)       # the owner is inside rec.stop()
+
+    svc.stop_recording("manual")        # the repeat trigger
+
+    # No false idle mid-phrase, no cleared take registers, one stop only.
+    assert svc.state == STATE_RECORDING
+    assert svc.live["record_started"] == 1234.5
+    assert rec.stops == 1
+
+    rec.release.set()
+    owner.join(5.0)
+    assert not owner.is_alive()
+    # The owner reports the state once its handling has run.
+    deadline = time.time() + 5.0
+    while svc.state != STATE_IDLE and time.time() < deadline:
+        time.sleep(0.05)
+    assert svc.state == STATE_IDLE
+
+
+def test_a_second_start_while_the_device_opens_is_refused(monkeypatch):
+    """F28: the recorder slot is claimed before the device opens."""
+    svc = _service()
+    svc.cfg["input_device"] = ""
+    monkeypatch.setattr(service_mod, "find_input_device",
+                        lambda _value: None)
+    _fake_insert(monkeypatch)
+    made: list = []
+    release = threading.Event()
+
+    class _SlowOpenRecorder:
+        def __init__(self):
+            self.opening = threading.Event()
+
+        def start(self, _dev_idx):
+            self.opening.set()
+            release.wait(2.0)
+
+        def had_speech(self):
+            return False
+
+    def _make():
+        rec = _SlowOpenRecorder()
+        made.append(rec)
+        return rec
+
+    svc._make_recorder = _make
+    svc.state = STATE_IDLE
+
+    owner = threading.Thread(target=svc.start_recording, daemon=True)
+    owner.start()
+    # Wait for the first take to exist and to be inside the device open.
+    deadline = time.time() + 2.0
+    while not made and time.time() < deadline:
+        time.sleep(0.02)
+    assert made
+    assert made[0].opening.wait(2.0)    # the device is opening
+
+    svc.start_recording()               # the second trigger, another channel
+
+    # No second recorder was built and the first reference survives.
+    assert len(made) == 1
+    assert svc.recorder is made[0]
+
+    release.set()
+    owner.join(5.0)
+    assert not owner.is_alive()
+    assert svc.state == STATE_RECORDING

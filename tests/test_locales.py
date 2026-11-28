@@ -57,3 +57,40 @@ def test_t_survives_foreign_placeholder_sharp_edge(monkeypatch):
                         {"status.line": "Press {hotkey} to start"})
     assert i18n.t({"locale": "en"}, "status.line",
                   hotkey="Ctrl+Alt+Space") == "Press Ctrl+Alt+Space to start"
+
+
+def test_t_survives_locale_that_is_not_a_string_map(tmp_path, monkeypatch):
+    """F18: the promised "drop a JSON file in app/locales" must not break the UI.
+
+    A file that is not an object used to reach dict()/update() and raise, and
+    a value that is not a string used to raise inside format(): every string
+    call then died, so the settings window never drew.
+    """
+    import i18n
+
+    monkeypatch.setattr(i18n, "LOCALES_DIR", str(tmp_path))
+    monkeypatch.setattr(i18n, "_CACHE", {})
+    (tmp_path / "en.json").write_text(
+        json.dumps({"status.line": "Press {hotkey} to start"}),
+        encoding="utf-8")
+
+    # a JSON array instead of an object: en answers for every key
+    (tmp_path / "list.json").write_text('["not-a-dict"]', encoding="utf-8")
+    assert i18n.t({"locale": "list"}, "status.line",
+                  hotkey="Ctrl+Alt+Space") == "Press Ctrl+Alt+Space to start"
+
+    # an object with values that are not strings: en first, then the key
+    (tmp_path / "nums.json").write_text(json.dumps(
+        {"status.line": 5, "other.line": None, "deep": ["a"], "ok": "Fine"}),
+        encoding="utf-8")
+    assert i18n.t({"locale": "nums"}, "status.line",
+                  hotkey="Ctrl+Alt+Space") == "Press Ctrl+Alt+Space to start"
+    assert i18n.t({"locale": "nums"}, "other.line") == "other.line"
+    assert i18n.t({"locale": "nums"}, "deep") == "deep"
+    assert i18n.t({"locale": "nums"}, "ok") == "Fine"
+
+    # a well-formed locale still wins over the fallback
+    (tmp_path / "good.json").write_text(
+        json.dumps({"status.line": "Hold {hotkey}"}), encoding="utf-8")
+    assert i18n.t({"locale": "good"}, "status.line",
+                  hotkey="Ctrl+Alt+Space") == "Hold Ctrl+Alt+Space"

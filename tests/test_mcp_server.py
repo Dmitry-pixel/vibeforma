@@ -273,3 +273,138 @@ def test_load_service_refuses_api_off(tmp_path):
                         encoding="utf-8")
     with pytest.raises(mcp_server.ServiceError):
         mcp_server.load_service(str(location))
+
+
+SOURCE_WAV = r"D:\audio\a.wav"
+SIDECAR_TXT = r"D:\audio\a.txt"
+
+
+class SidecarService(StubService):
+    """A service that keeps the file_jobs rule about output files.
+
+    Requesting a format means a sidecar next to the source: an existing
+    target fails the job unless the request carries force, which this API
+    never reads. A real job hits that guard only after the whole file is
+    transcribed; deciding it at submission is the same answer for the caller.
+    """
+
+    disk: dict[str, str] = {}
+    jobs: dict[str, dict] = {}
+    posted: dict = {}
+    counter = 0
+
+    def do_POST(self) -> None:
+        if not self._authorized():
+            self._send(401, '{"ok": false}')
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        SidecarService.posted = payload
+        SidecarService.counter += 1
+        job_id = f"sidecar{SidecarService.counter}"
+        job = {"state": "done", "error": ""}
+        for fmt in payload.get("formats") or []:
+            target = str(payload["path"]).rsplit(".", 1)[0] + "." + fmt
+            if target in SidecarService.disk and not payload.get("force"):
+                job = {"state": "error",
+                       "error": f"{target} already exists; pass --force"}
+                break
+            SidecarService.disk[target] = "written"
+        SidecarService.jobs[job_id] = job
+        self._send(202, json.dumps({"job_id": job_id, "state": "queued"}))
+
+    def do_GET(self) -> None:
+        if not self._authorized():
+            self._send(401, '{"ok": false}')
+            return
+        parts = [part for part in self.path.split("?")[0].split("/") if part]
+        job = SidecarService.jobs.get(parts[1]) if parts[:1] == ["jobs"] else None
+        if job is None:
+            self._send(404, '{"ok": false}')
+            return
+        if parts[2:3] == ["result"]:
+            if job["state"] != "done":
+                self._send(409, '{"ok": false, "error": "job is not done"}')
+                return
+            self._send(200, "fresh text", "text/plain; charset=utf-8")
+            return
+        self._send(200, json.dumps(dict(job, id=parts[1])))
+
+
+@pytest.fixture
+def sidecar():
+    """A running service whose source already has a .txt beside it."""
+    SidecarService.disk = {SIDECAR_TXT: "an older transcript"}
+    SidecarService.jobs = {}
+    SidecarService.posted = {}
+    SidecarService.counter = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SidecarService)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        yield mcp_server.Service(f"http://127.0.0.1:{port}", TOKEN)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _transcribe(service, **arguments):
+    arguments.setdefault("path", SOURCE_WAV)
+    arguments.setdefault("timeout_s", 5)
+    response = _server(service).handle({
+        "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+        "params": {"name": "vibeforma_transcribe_file",
+                   "arguments": arguments},
+    })
+    assert response is not None
+    return response["result"]
+
+
+def test_transcribe_requests_no_output_file(sidecar):
+    """The text comes from the job result, so no sidecar is asked for."""
+    result = _transcribe(sidecar)
+    assert result["isError"] is False
+    payload = json.loads(result["content"][0]["text"])
+    assert payload["text"] == "fresh text"
+    assert SidecarService.posted["formats"] == []
+    assert SidecarService.disk == {SIDECAR_TXT: "an older transcript"}
+
+
+def test_retranscribing_a_file_with_an_existing_sidecar_survives(sidecar):
+    for _ in range(2):
+        result = _transcribe(sidecar)
+        assert result["isError"] is False
+        assert json.loads(result["content"][0]["text"])["text"] == "fresh text"
+    assert SidecarService.disk == {SIDECAR_TXT: "an older transcript"}
+
+
+def test_a_requested_sidecar_over_an_existing_one_ends_the_job(sidecar):
+    """The guard the tool used to hit; it is why formats stays empty."""
+    created = mcp_server.api_json(sidecar, "POST", "/jobs", {
+        "path": SOURCE_WAV, "language": "", "formats": ["txt"]})
+    status = mcp_server.tool_job_status(sidecar, created["job_id"])
+    assert status["state"] == "error"
+    assert "already exists" in status["error"]
+
+
+def test_transcribe_documents_that_it_writes_no_file(service):
+    response = _server(service).handle(
+        {"jsonrpc": "2.0", "id": 41, "method": "tools/list"})
+    assert response is not None
+    tools = {tool["name"]: tool for tool in response["result"]["tools"]}
+    tool = tools["vibeforma_transcribe_file"]
+    assert "writes no file" in tool["description"]
+    assert "writes no file" in (
+        tool["inputSchema"]["properties"]["format"]["description"])
+
+
+def test_transcribe_offers_no_arguments_the_service_ignores(service):
+    """force and out exist in the queue, not in the HTTP API, so the tool
+    must not promise them."""
+    response = _server(service).handle(
+        {"jsonrpc": "2.0", "id": 42, "method": "tools/list"})
+    assert response is not None
+    tools = {tool["name"]: tool for tool in response["result"]["tools"]}
+    properties = tools["vibeforma_transcribe_file"]["inputSchema"]["properties"]
+    assert not {"force", "out"} & set(properties)

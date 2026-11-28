@@ -49,6 +49,10 @@ _WORD_EDGES = "\"'()[]{}<>,.;:!?\u2014\u2013-"
 SUBTITLE_PHRASES = 2
 SUBTITLE_MAX_CHARS = 400
 SUBTITLE_STOP_MAX_WORDS = 12
+# The recorder hand-off (F26, F28): this gate is held only for the atomic
+# swap of ``self.recorder`` in start, stop and cancel, never across a device
+# open or a join, so it cannot slow a take down.
+_RECORDER_LOCK = threading.Lock()
 
 
 def _bare_word(word: str) -> str:
@@ -276,6 +280,11 @@ class _TakeChunks:
 
 
 class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
+    # The default lives on the class, not only on the instance: a partial
+    # construction (an embedder, a test double made without __init__) must
+    # still answer the test flag the recording paths read.
+    _test_mode = False
+
     def __init__(self, cfg: dict[str, Any], log: Any, *,
                  status_file: str | None = None) -> None:
         self.cfg = cfg
@@ -543,6 +552,16 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
 
     # -- recording -------------------------------------------------------
     def start_recording(self) -> None:
+        with _RECORDER_LOCK:
+            if self.recorder is not None:
+                # A take owns the recorder already: it is opening its device
+                # or capturing (F28). A second trigger must be refused here,
+                # before any register is reset, or it would overwrite the
+                # first reference and orphan the open input stream.
+                self.log.info("Start ignored: a take is already opening")
+                return
+            self.recorder = self._make_recorder()
+        rec = self.recorder
         self._forget_draft()
         dev_idx = find_input_device(self.cfg["input_device"])
         try:
@@ -582,11 +601,13 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                               self._target_title, self._target_hwnd)
             else:
                 self.log.info("Paste target window: hwnd=%s", self._target_hwnd)
-        self.recorder = self._make_recorder()
         self._record_started = time.time()
         try:
-            self.recorder.start(dev_idx)
+            rec.start(dev_idx)
         except Exception as e:  # noqa: BLE001 - a failed start is reported, never raised
+            with _RECORDER_LOCK:
+                if self.recorder is rec:
+                    self.recorder = None
             self._record_started = 0.0
             self._record_seconds = 0.0
             self.live["record_started"] = 0.0
@@ -612,7 +633,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         if self.cfg.get("beep_on"):
             cue("start")
         if self._take_is_system():
-            self._announce_recording_path(self.recorder)
+            self._announce_recording_path(rec)
         # The take is already capturing: a slow clipboard read never eats the
         # first word, and the first chunk or partial lands after it anyway.
         self._capture_dictation_context()
@@ -967,12 +988,15 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             self.stop_recording(reason)
 
     def stop_recording(self, reason: str) -> None:
-        rec, self.recorder = self.recorder, None
+        with _RECORDER_LOCK:
+            rec, self.recorder = self.recorder, None
         if rec is None:
-            self.live["record_started"] = 0.0
-            self.live["record_source"] = ""
-            self.live["record_limit_s"] = 0.0
-            self._set_state(STATE_IDLE)
+            # Nothing is owned here: the take either never started or its
+            # owner has already taken the recorder and is inside rec.stop()
+            # (F26). A second stop must be a no-op: STATE_IDLE belongs to
+            # the transition's owner, set once that owner's handling ends,
+            # never to whoever arrives first with the reference gone.
+            self.log.info("Stop ignored (%s): no take owned", reason)
             return
         system = self._take_is_system(rec)
         buf = rec.stop()
@@ -1000,6 +1024,10 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             self.log.info("System audio take stopped: %.1f s, WAV %s",
                           seconds, path or "-")
             self._queue_recording_transcription(path, seconds)
+            if self._test_mode:
+                # A system take never reaches the recognition worker: the
+                # mic test ends here too, not only through the worker (F24).
+                self._finish_mic_test("", "empty")
             self._set_state(STATE_IDLE)
             return
         self._set_state(STATE_PROCESSING)
@@ -1011,7 +1039,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         """Esc: drop the in-flight dictation, nothing is inserted or saved."""
         st = self.state
         if st == STATE_RECORDING:
-            rec, self.recorder = self.recorder, None
+            with _RECORDER_LOCK:
+                rec, self.recorder = self.recorder, None
             if rec is not None:
                 try:
                     rec.stop()
@@ -1032,6 +1061,11 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             # pieces belong to the dropped take, so nothing of them reaches
             # the next one.
             self._finish_chunks()
+            if self._test_mode:
+                # A cancelled mic test is over: leaving the flag set would
+                # show the next usual phrase as a test result and insert
+                # nothing (F24).
+                self._finish_mic_test("", "empty")
             self._set_state(STATE_IDLE)
             self._report_cancelled()
             self.log.info("Recording cancelled — buffer dropped")
@@ -1057,6 +1091,10 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         """Drop a cancelled recognition: no insertion, history or draft."""
         self._cancel_evt.clear()
         self._panel_mode = False
+        if self._test_mode:
+            # Esc cancels a mic test the same way: the test ends here, the
+            # flag never outlives the dropped take (F24).
+            self._finish_mic_test("", "empty")
         self.live["partial"] = ""
         self.live["level"] = 0.0
         self.log.info("Recognition cancelled — result dropped")
@@ -1272,6 +1310,11 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         except Exception as e:
             self.log.exception("Recognition error: %s", e)
             beep(400, 200)
+            if self._test_mode:
+                # A failed recognition ends the mic test with an error:
+                # otherwise the flag stays set, the wizard plate freezes on
+                # "recording" and the next phrase is eaten by the test (F24).
+                self._finish_mic_test("", "error")
             self.set_last(errors.last_line(self.cfg, "recognition", e))
             if self.tray:
                 self.tray.notify(errors.text(self.cfg, "recognition", e))

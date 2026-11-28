@@ -484,6 +484,38 @@ def _repair_edges(text):
 _OPENERS = "\"'\u00ab\u201c\u201e([{\u2013\u2014-"
 
 
+def _ends_abbreviation(text, index):
+    """The free dot at ``index`` closes a chain of single letters.
+
+    The chain is "\\u0442.\\u0435." or "e.g.": single letters, each after a
+    word edge, joined by the dots themselves.
+    """
+    i = index
+    while i >= 1 and text[i - 1].isalpha():
+        prev = text[i - 2] if i >= 2 else ""
+        if prev == ".":
+            i -= 2
+            continue
+        return prev == "" or not prev.isalnum()
+    return False
+
+
+def _closes_sentence(text, index, char):
+    """Whether the free terminator at ``index`` really ends a sentence.
+
+    A dot glued to a letter or a digit sits inside a word, a number or an
+    initialism, and a dot closing a single-letter chain ("\\u0442.\\u0435.",
+    "e.g.") belongs to the abbreviation. Neither one starts a new sentence,
+    so the letter after it keeps the case it was written with.
+    """
+    if char != ".":
+        return True
+    nxt = text[index + 1:index + 2]
+    if nxt and (nxt.isalnum() or nxt == "."):
+        return False
+    return not _ends_abbreviation(text, index)
+
+
 def _capitalize(text):
     """Uppercase the first letter of the text and of every sentence."""
     if not text:
@@ -505,7 +537,8 @@ def _capitalize(text):
             if char.isalpha():
                 chars[index] = char.upper()
             at_start = False
-        elif not protected[index] and char in ".!?\u2026\n":
+        elif (not protected[index] and char in ".!?\u2026\n"
+                and _closes_sentence(text, index, char)):
             at_start = True
     result = "".join(chars)
     return result, result != text

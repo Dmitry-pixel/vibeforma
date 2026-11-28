@@ -8,6 +8,7 @@ import sys
 import types
 from pathlib import Path
 
+import hook
 from vibeforma.service import Service
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -269,3 +270,34 @@ def test_the_match_runs_after_the_snippets_and_before_insertion():
     draft_at = source.index("self._show_draft(")
     insert_at = source.index("insert_mod.insert_text(")
     assert snippet_at < action_at < draft_at < insert_at
+
+
+# -- a malformed command line is a status, never a crash (F7) --------------
+# An unbalanced quote in the user's own hook command makes shlex raise. The
+# parse sits inside run_hook's try now, so it becomes a logged failure rather
+# than a ValueError that escapes and drops the dictated phrase.
+def test_run_hook_logs_an_unbalanced_quote_and_returns_false():
+    log = RecordingLog()
+
+    result = hook.run_hook('"no closing quotation', "the text", 5.0, log)
+
+    assert result is False
+    assert "could not start" in log.text()
+    # Nothing of the dictated text reaches the log.
+    assert "the text" not in log.text()
+
+
+def test_a_malformed_action_command_keeps_the_phrase(monkeypatch):
+    svc, fake = make_service(
+        monkeypatch,
+        hook_command='"no closing quotation',
+        actions=[{"trigger": "open the browser", "kind": "command"}])
+
+    run_phrase(svc, "open the browser")
+
+    # The bad command is a failure, not a crash: the words still land.
+    assert fake.inserted == ["open the browser"]
+    logged = svc.log.text()
+    assert "could not start" in logged
+    assert "Voice action failed" in logged
+    assert "Recognition error" not in logged

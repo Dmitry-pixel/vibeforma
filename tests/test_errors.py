@@ -1,6 +1,7 @@
 """Error catalog: stable codes, localized text, a next action, no raw text."""
 import json
 import os
+import time
 
 import errors
 
@@ -123,3 +124,56 @@ def test_model_driver_resolves_in_both_locales_sharp_edge():
     strings = locale_keys("ru")
     assert strings["errors.model.driver.text"] == RU_DRIVER_TEXT
     assert strings["errors.model.driver.action"] == RU_DRIVER_ACTION
+
+
+# -- the diagnostics of a service that is running but silent ------------
+class FakeTime:
+    """A clock the test moves: status.py reads time.time() through the module."""
+
+    def __init__(self):
+        self.now = time.time()
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        # the heartbeat thread really waits: the test clock moves only here
+        time.sleep(seconds)
+
+
+def test_a_live_service_outlives_its_status_window_sharp_edge(tmp_path,
+                                                             monkeypatch):
+    """F25: --status must not answer "no fresh status" about a live service.
+
+    Freshness is the only sign of life status.json has, and the service
+    wrote it on a state change alone, so a minute without dictation turned
+    the documented diagnostic into an error and exit code 1.
+    """
+    import io
+
+    from vibeforma import app as app_mod
+    from vibeforma import status as status_mod
+
+    clock = FakeTime()
+    monkeypatch.setattr(status_mod, "time", clock)
+    path = str(tmp_path / "status.json")
+
+    assert status_mod.write_status(path, "idle") is True   # the publish at start
+    assert status_mod._beat_path == path                   # the beat took it over
+    assert 0 < status_mod.HEARTBEAT_S < status_mod.STATUS_MAX_AGE_S
+
+    # four idle minutes: no state changed, yet the live thread keeps beating
+    # every window third, so the file never ages past the freshness limit
+    for _ in range(int(4 * status_mod.STATUS_MAX_AGE_S / status_mod.HEARTBEAT_S)):
+        clock.now += status_mod.HEARTBEAT_S
+        status_mod._beat()
+        assert status_mod.read_status(path) is not None
+
+    out, err = io.StringIO(), io.StringIO()
+    assert app_mod.run_cli("--status", status_file=path, out=out, err=err) == 0
+    assert json.loads(out.getvalue())["state"] == "idle"
+    assert err.getvalue() == ""
+
+    # without a further beat the window does close: the beat is the sign of life
+    assert status_mod.read_status(
+        path, now=clock.now + status_mod.STATUS_MAX_AGE_S + 1) is None

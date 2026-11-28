@@ -1,6 +1,7 @@
 """Release checks and the update flow of the service."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -26,10 +27,36 @@ UPDATE_SOURCE_CHECKOUT = "source_checkout"
 UPDATE_ERROR = "error"
 UPDATE_INSTALL_FAILED = "install_failed"
 
+# The bootstrap runs pip and the model step: half an hour is generous for a
+# warm venv, and the install marker, not this timeout, decides the outcome.
+UPDATE_INSTALL_TIMEOUT_S = 1800
+
+# The install marker at the service root, the same file the installer writes
+# (install_core.INSTALL_MARKER). install_core lives at the repository root,
+# not in the installed copy, so the name is repeated here deliberately.
+INSTALL_MARKER_NAME = ".vibeforma-install.json"
+
 
 def _remove_tree(path: str) -> None:
     """Best-effort removal of the update's temporary folder."""
     shutil.rmtree(path, ignore_errors=True)
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Kill the bootstrap and everything it spawned (card-354 F53).
+
+    Killing only the direct child leaves install.py and pip holding the
+    inherited pipes, so the worker's next communicate() would still wait for
+    the grandchildren; ``taskkill /T /F`` walks the live child list instead.
+    A pid that already exited is not an error worth reporting.
+    """
+    try:
+        subprocess.run(  # noqa: S603 - fixed argv, only the numeric pid varies
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],  # noqa: S607
+            capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        proc.kill()
 
 
 class UpdateActions(ServiceHost):
@@ -38,22 +65,27 @@ class UpdateActions(ServiceHost):
 
         The result is visible in the settings header: ``latest`` or ``found``
         after a successful check, ``error`` only for a manual one. A
-        background failure leaves an earlier result as it is.
+        background failure leaves an earlier result as it is. Any exception
+        ends the check as a failure: the http.client errors of a broken
+        response are not OSError, and a manual check whose worker thread died
+        would strand the header in ``checking`` with a disabled button
+        (card-354 F51).
         """
-        import updater
         try:
-            rel = updater.latest_release()
-        except (OSError, ValueError) as e:
+            self._check_github(notify_latest)
+        except Exception as e:  # noqa: BLE001 - 'checking' must always end
             self.log.debug("Update check failed: %s", e)
             self._note_failed_check(notify_latest)
             if notify_latest and self.tray:
                 self.tray.notify(self.tr("notify.update_fail"))
-            return
+
+    def _check_github(self, notify_latest: bool) -> None:
+        """One release check pass; a missing release counts as a failure."""
+        import updater
+
+        rel = updater.latest_release()
         if rel is None:
-            self._note_failed_check(notify_latest)
-            if notify_latest and self.tray:
-                self.tray.notify(self.tr("notify.update_fail"))
-            return
+            raise OSError("GitHub returned no latest release")
         current = updater.version_tuple(VERSION)
         if not updater.is_newer(rel["version"], current):
             # A release that is no longer newer must not stay on offer.
@@ -225,6 +257,9 @@ class UpdateActions(ServiceHost):
                 self.tray.notify(self.tr("notify.update_applying", ver=tag))
             ok = False
             work_dir = ""
+            timed_out = False
+            exit_code: int | None = None
+            out = err = ""
             try:
                 zip_path, sums_path = self._prepare_update(rel)
                 work_dir = os.path.dirname(zip_path)
@@ -232,23 +267,45 @@ class UpdateActions(ServiceHost):
                 env[updater.UPDATE_TARGET_ENV] = SERVICE_DIR
                 env[updater.UPDATE_ZIP_ENV] = zip_path
                 env[updater.UPDATE_SUMS_ENV] = sums_path
-                result = subprocess.run(  # noqa: S603 - fixed argv, paths via env
+                proc = subprocess.Popen(  # noqa: S603 - fixed argv, paths via env
                     updater.github_install_command(),
-                    cwd=SERVICE_DIR, env=env, capture_output=True, text=True,
-                    timeout=1800,
+                    cwd=SERVICE_DIR, env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                ok = result.returncode == 0
-                tail = (result.stdout or result.stderr or "")[-800:].strip()
-                if ok:
-                    self.log.info("Update %s installed by the bootstrap", tag)
-                else:
-                    self.log.warning("Update bootstrap exit %s: %s",
-                                     result.returncode, tail)
+                try:
+                    out, err = proc.communicate(timeout=UPDATE_INSTALL_TIMEOUT_S)
+                    exit_code = proc.returncode
+                    ok = exit_code == 0
+                except subprocess.TimeoutExpired:
+                    # subprocess.run would kill only the direct child and
+                    # then wait on the pipes its grandchildren inherited;
+                    # the whole tree must die before the worker returns,
+                    # and the install marker decides the outcome, not the
+                    # timeout: a late but finished install restarts (F53).
+                    self.log.warning("Update bootstrap exceeded %ss; killing "
+                                     "the process tree of pid %s",
+                                     UPDATE_INSTALL_TIMEOUT_S, proc.pid)
+                    _kill_process_tree(proc)
+                    timed_out = True
+                    try:
+                        out, err = proc.communicate(timeout=60)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    ok = self._install_completed(tag)
             except Exception as e:  # noqa: BLE001 - the worker must report, not crash
                 self.log.warning("Update install failed: %s", e)
             finally:
                 if work_dir:
                     _remove_tree(work_dir)
+            tail = ((out or "") + (err or "")).strip()[-800:]
+            if timed_out:
+                self.log.warning("Update bootstrap killed at the timeout; the "
+                                 "install marker says %s: %s",
+                                 "complete" if ok else "unfinished", tail)
+            elif ok:
+                self.log.info("Update %s installed by the bootstrap", tag)
+            else:
+                self.log.warning("Update bootstrap exit %s: %s", exit_code, tail)
             if ok:
                 self.pending_update = None
                 self._update_failed = False
@@ -268,6 +325,25 @@ class UpdateActions(ServiceHost):
 
         threading.Thread(target=_work, daemon=True).start()
         return True
+
+    def _install_completed(self, tag: str) -> bool:
+        """Whether the bootstrap really finished, read from the marker.
+
+        A timeout kills the tree before the exit status is meaningful, but
+        the install may have completed already and only a lingering child
+        kept the worker waiting; the marker the installer writes last is the
+        record of that. The tag ties it to this release, so the previous
+        completed install never answers for a killed attempt (card-354 F53).
+        """
+        path = os.path.join(SERVICE_DIR, INSTALL_MARKER_NAME)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return False
+        wanted = str(tag or "").lstrip("v")
+        return bool(data.get("complete")) and \
+            str(data.get("version") or "") == wanted
 
     def dismiss_pending_update(self) -> None:
         self.pending_update = None

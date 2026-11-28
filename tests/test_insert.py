@@ -109,6 +109,9 @@ def fast_paths(monkeypatch):
     monkeypatch.setattr(insert, "get_foreground_hwnd", lambda: TARGET)
     monkeypatch.setattr(insert, "clipboard_sequence", lambda: 3)
     monkeypatch.setattr(insert, "exclude_from_clipboard_history", lambda: True)
+    # Same reason as the key state: the real clipboard of the test machine is
+    # never what a unit test is about; "" is read back as an empty clipboard.
+    monkeypatch.setattr(insert, "clipboard_has_non_text_content", lambda: False)
     # The machine may hold a real modifier while the tests run; the physical
     # key state is never what a unit test is about.
     monkeypatch.setattr(insert, "modifier_down", lambda: False)
@@ -154,6 +157,20 @@ def test_empty_previous_clipboard_is_restored(monkeypatch):
     assert pyperclip.clip == ""
 
 
+def test_non_text_clipboard_is_not_wiped_by_the_restore(monkeypatch):
+    """Files or images read back as "": restoring "" would wipe them (F10)."""
+    pyperclip.clip = ""
+    monkeypatch.setattr(insert, "clipboard_has_non_text_content", lambda: True)
+    monkeypatch.setattr(insert.threading, "Thread", ImmediateThread)
+    log = RecordingLog()
+
+    insert.insert_text("hello", restore_clipboard=True, log=log)
+
+    assert pyperclip.clip == "hello"
+    assert ("The clipboard held files or images — restoring it is not "
+            "possible") in log.lines
+
+
 def test_unreadable_clipboard_still_pastes(monkeypatch):
     def broken_paste():
         raise OSError("clipboard busy")
@@ -175,6 +192,22 @@ def test_focus_change_copies_instead_of_pasting(monkeypatch):
     assert result == insert.RESULT_COPIED
     assert Controller.last is None
     assert pyperclip.clip == "hello"   # left for the user to paste
+
+
+def test_focus_change_during_the_settle_delay_copies(monkeypatch):
+    """Focus can move inside the delay before the keystroke (F9)."""
+    seen = [TARGET, OTHER]
+    monkeypatch.setattr(insert, "get_foreground_hwnd",
+                        lambda: seen.pop(0) if seen else OTHER)
+    log = RecordingLog()
+
+    result = insert.insert_text("hello", restore_clipboard=False,
+                                target_hwnd=TARGET, log=log)
+
+    assert result == insert.RESULT_COPIED
+    assert not (Controller.last and Controller.last.events)
+    assert pyperclip.clip == "hello"   # left for the user to paste
+    assert "Target window changed — the text is in the clipboard" in log.lines
 
 
 def test_same_window_pastes_directly(monkeypatch):
@@ -273,6 +306,19 @@ def test_the_text_stays_on_the_clipboard_when_the_shortcut_may_miss(monkeypatch)
     assert "Paste may have missed — the text stays in the clipboard" in log.lines
 
 
+def test_the_result_is_copied_when_the_modifier_wait_times_out(monkeypatch):
+    """The caller must not count a paste sent under a held combo as done (F11)."""
+    monkeypatch.setattr(insert, "modifier_down", lambda: True)
+    monkeypatch.setattr(insert, "MODIFIER_WAIT_S", 0.0)
+    log = RecordingLog()
+
+    result = insert.insert_text("hello", restore_clipboard=True, log=log)
+
+    assert result == insert.RESULT_COPIED
+    assert Controller.last.events      # the keystroke was still attempted
+    assert pyperclip.clip == "hello"   # the clipboard keeps the fallback
+
+
 def test_the_restore_compares_against_the_state_our_own_writes_left(monkeypatch):
     """The history exclusion writes to the clipboard too; that write is ours."""
     seq = {"n": 3}
@@ -298,6 +344,9 @@ class RecordingLog:
         self.lines.append(fmt % args if args else fmt)
 
     def warning(self, fmt, *args):
+        self.lines.append(fmt % args if args else fmt)
+
+    def debug(self, fmt, *args):
         self.lines.append(fmt % args if args else fmt)
 
 
@@ -488,6 +537,35 @@ def test_selected_text_waits_for_the_combo_release(monkeypatch):
 
     assert insert.read_selected_text() == ""
     assert order == ["wait", "keys"]
+
+
+def test_selection_read_is_skipped_when_the_modifiers_stay_held(monkeypatch):
+    """Under a still-held combo Ctrl+Insert copies nothing and can trigger
+    a foreign shortcut in the active window: the read is skipped (F8)."""
+    monkeypatch.setattr(insert, "wait_for_modifiers_released",
+                        lambda *_args, **_kwargs: False)
+    log = RecordingLog()
+    pyperclip.clip = "old"
+
+    assert insert.read_selected_text(log=log) == ""
+    assert Controller.last is None                 # no keystroke went out
+    assert pyperclip.clip == "old"                 # the clipboard is intact
+    assert ("Selected text: modifiers still held — the selection read is "
+            "skipped") in log.lines
+
+
+def test_selection_read_does_not_wipe_a_non_text_clipboard(monkeypatch):
+    """The read must not "put back" an empty text over files or images (F10)."""
+    state = {"seq": 1, "selection": "VibeForma"}
+    _CopyingController.state = state
+    _CopyingController.copied = False
+    monkeypatch.setattr(insert, "Controller", _CopyingController)
+    monkeypatch.setattr(insert, "clipboard_sequence", lambda: state["seq"])
+    monkeypatch.setattr(insert, "clipboard_has_non_text_content", lambda: True)
+    pyperclip.clip = ""
+
+    assert insert.read_selected_text() == "VibeForma"
+    assert pyperclip.clip == "VibeForma"   # left as read, not wiped by ""
 
 
 def test_send_undo_waits_for_the_combo_release(monkeypatch):

@@ -1,4 +1,10 @@
-"""The header update control: button, status row and the two actions."""
+"""The header update control: button, status row, the two actions, and the
+service side behind them (card-354 F51/F53 regressions)."""
+import json
+import logging
+import subprocess
+import types
+
 import pytest
 
 tk = pytest.importorskip("tkinter")
@@ -178,3 +184,225 @@ def test_error_and_install_failed_are_shown(panel):
     control.refresh()
     assert control.status.cget("text") == "updates.install_failed v0.4.3"
     assert control.download.winfo_manager() == ""
+
+
+# ---------------------------------------------------------------------------
+# Service side behind the control (no Tk needed). The network, the bootstrap
+# process and the restart worker are all faked: nothing is downloaded and
+# nothing is installed here.
+RELEASE = {
+    "tag": "v9.9.9",
+    "version": (9, 9, 9),
+    "zip": "https://test/VibeForma-9.9.9.zip",
+    "sums": "https://test/SHA256SUMS",
+}
+
+
+def _service():
+    import config
+    import main
+
+    cfg = dict(config.DEFAULTS)
+    cfg["auto_update"] = "notify"
+    log = logging.getLogger("test-update-control-service")
+    log.addHandler(logging.NullHandler())
+    svc = main.Service(cfg, log)
+    svc.state = main.STATE_IDLE
+    return svc
+
+
+class _SyncThread:
+    """threading.Thread stand-in: start() runs the target on the spot."""
+
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+        self._target = target
+        self._args = tuple(args or ())
+        self._kwargs = dict(kwargs or {})
+
+    def start(self):
+        self._target(*self._args, **self._kwargs)
+
+
+def _inline_threads(monkeypatch):
+    from vibeforma import update_ops
+
+    monkeypatch.setattr(update_ops, "threading",
+                        types.SimpleNamespace(Thread=_SyncThread))
+
+
+def _fake_release_bytes(monkeypatch):
+    import hashlib
+
+    import updater
+
+    payload = b"release-bytes"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    def fake_download(url, dest, timeout=300):
+        if url.endswith(".zip"):
+            with open(dest, "wb") as handle:
+                handle.write(payload)
+        else:
+            with open(dest, "w", encoding="ascii") as handle:
+                handle.write(digest + "  VibeForma-9.9.9.zip\n")
+
+    monkeypatch.setattr(updater, "download_file", fake_download)
+
+
+class _Proc:
+    """subprocess.Popen stand-in; once=True makes the first timed wait time out."""
+
+    pid = 4321
+
+    def __init__(self, once=False, returncode=0):
+        self._times_out = once
+        self._returncode = returncode
+        self.returncode = None
+        self.kills = []
+
+    def communicate(self, timeout=None):
+        if self._times_out and timeout is not None:
+            self._times_out = False
+            raise subprocess.TimeoutExpired(["powershell"], timeout)
+        self.returncode = self._returncode
+        return ("out", "err")
+
+    def kill(self):
+        self.kills.append("kill")
+
+
+def _install_service_dir(monkeypatch, tmp_path, marker):
+    from vibeforma import update_ops
+
+    service_dir = tmp_path / "svc"
+    service_dir.mkdir(exist_ok=True)
+    (service_dir / update_ops.INSTALL_MARKER_NAME).write_text(
+        json.dumps(marker), encoding="ascii")
+    monkeypatch.setattr(update_ops, "SERVICE_DIR", str(service_dir))
+    return service_dir
+
+
+def _fake_bootstrap(monkeypatch, proc):
+    from vibeforma import update_ops
+
+    calls = []
+
+    def fake_popen(cmd, **kwargs):
+        calls.append(("popen", list(cmd)))
+        return proc
+
+    def fake_run(cmd, **kwargs):
+        calls.append(("run", list(cmd)))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(update_ops.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(update_ops.subprocess, "run", fake_run)
+    return calls
+
+
+def _start_update(monkeypatch, svc, calls_restart):
+    monkeypatch.setattr(svc, "_source_checkout", lambda: False)
+    monkeypatch.setattr(svc, "_restart_after_update",
+                        lambda tag: calls_restart.append(tag))
+    svc.pending_update = dict(RELEASE)
+    assert svc.apply_pending_update() is True
+
+
+def test_manual_check_survives_a_non_oserror_failure(monkeypatch):
+    """F51: IncompleteRead is not OSError. The manual check still runs in a
+    worker thread, and that thread must not die first: the header would stay
+    "checking" with a disabled button until a successful pass or a restart."""
+    import http.client
+
+    def broken():
+        raise http.client.IncompleteRead(b"partial response")
+
+    import updater
+
+    monkeypatch.setattr(updater, "latest_release", broken)
+    _inline_threads(monkeypatch)
+    svc = _service()
+
+    svc.check_updates_now()
+
+    assert svc.update_check_state == "error"
+    assert svc.update_check_tag == ""
+
+    # a background failure keeps the old clearing rule: error returns to idle
+    svc.check_updates()
+    assert svc.update_check_state == "idle"
+
+
+def test_install_timeout_kills_the_tree_and_the_marker_decides(monkeypatch, tmp_path):
+    """F53: the timeout must kill the whole process tree and return the
+    worker. A bootstrap that finished the install but lingered in a child
+    process is a success (the marker says so), not install_failed."""
+    _install_service_dir(monkeypatch, tmp_path,
+                         {"complete": True, "version": "9.9.9"})
+    calls = _fake_bootstrap(monkeypatch, _Proc(once=True))
+    _fake_release_bytes(monkeypatch)
+    _inline_threads(monkeypatch)
+    svc = _service()
+    restarts = []
+    _start_update(monkeypatch, svc, restarts)
+
+    taskkills = [argv for kind, argv in calls if kind == "run"]
+    assert taskkills, "the timeout must kill the process tree"
+    assert taskkills[0][0] == "taskkill"
+    assert "/T" in taskkills[0] and "/F" in taskkills[0]
+    assert "4321" in taskkills[0]
+    assert restarts == ["v9.9.9"]
+    assert svc.update_check_state == "idle"
+    assert svc.pending_update is None
+    assert svc._update_busy is False
+    assert svc.state == "idle"
+
+
+def test_install_timeout_without_a_finished_install_reports_failure(monkeypatch,
+                                                                    tmp_path):
+    """F53, the other half: the marker decides, not the timeout. The marker
+    the bootstrap left says incomplete, so this stays a failure with the
+    guard set, the worker returned and the tree killed."""
+    _install_service_dir(monkeypatch, tmp_path,
+                         {"complete": False, "version": "9.9.9"})
+    calls = _fake_bootstrap(monkeypatch, _Proc(once=True))
+    _fake_release_bytes(monkeypatch)
+    _inline_threads(monkeypatch)
+    svc = _service()
+    restarts = []
+    _start_update(monkeypatch, svc, restarts)
+
+    assert [argv for kind, argv in calls if kind == "run"]
+    assert restarts == []
+    assert svc.update_check_state == "install_failed"
+    assert svc._update_failed is True
+    assert svc.pending_update["tag"] == "v9.9.9"
+    assert svc._update_busy is False
+    assert svc.state == "idle"
+
+
+def test_bootstrap_return_code_still_decides_without_a_timeout(monkeypatch, tmp_path):
+    """The Popen rewrite keeps the plain outcome: exit 0 installs and
+    restarts, a non-zero exit is the same failure the old code reported."""
+    _install_service_dir(monkeypatch, tmp_path,
+                         {"complete": False, "version": "1.0.0"})
+    _fake_bootstrap(monkeypatch, _Proc(once=False, returncode=0))
+    _fake_release_bytes(monkeypatch)
+    _inline_threads(monkeypatch)
+    svc = _service()
+    restarts = []
+    _start_update(monkeypatch, svc, restarts)
+
+    assert restarts == ["v9.9.9"]
+    assert svc.update_check_state == "idle"
+
+    # and a non-zero exit fails without touching the marker
+    _fake_bootstrap(monkeypatch, _Proc(once=False, returncode=3))
+    _install_service_dir(monkeypatch, tmp_path,
+                         {"complete": True, "version": "9.9.9"})
+    svc2 = _service()
+    restarts2 = []
+    _start_update(monkeypatch, svc2, restarts2)
+
+    assert restarts2 == []
+    assert svc2.update_check_state == "install_failed"

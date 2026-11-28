@@ -206,10 +206,15 @@ def _clean_item(text):
 
 
 def _last_item_end(text, start):
-    """Where the last item ends and the surrounding text resumes."""
+    """Where the last item ends and the surrounding text resumes.
+
+    The boundary sits past the terminator, not on it, so the item keeps
+    its closing mark exactly like the items before it; a bare "." is what
+    _clean_item already trims from every item.
+    """
     for i in range(start, len(text)):
         if text[i] in ".!?\u2026\n" and text[i + 1:].strip():
-            return i, i + 1
+            return i + 1, i + 1
     return len(text), len(text)
 
 

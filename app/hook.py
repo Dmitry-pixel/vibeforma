@@ -67,11 +67,14 @@ def run_hook(command: str, text: str, timeout_s: float, log: Any) -> bool:
     The command receives the text on stdin and prints wherever it wants;
     its output is discarded. Nothing from ``text`` may reach the log.
     """
-    argv = split_command(command)
-    if not argv:
-        return False
     timeout = clamp_timeout(timeout_s)
     try:
+        # An unbalanced quote in the user's own command makes shlex raise: the
+        # parse belongs inside the try, so it is a logged status, never a
+        # traceback from the hook thread or a lost phrase on the action path.
+        argv = split_command(command)
+        if not argv:
+            return False
         # The command is the user's own setting, never the dictated text.
         proc = subprocess.run(  # noqa: S603 - shell=False, argv from shlex
             argv,

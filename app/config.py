@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import threading
 from typing import Any
 
 import dictionary
@@ -182,12 +183,20 @@ def load() -> dict[str, Any]:
     return cfg
 
 
+# Saves come from the HUD thread, the tray's main thread and the model
+# workers. One save at a time, and every writer its own temporary file: a
+# shared fixed name let one thread replace the other's half-written file
+# (F27), the same reason model_updates._atomic_json picks a unique name.
+_save_lock = threading.Lock()
+
+
 def save(cfg: dict[str, Any]) -> None:
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, CONFIG_PATH)
+    tmp = f"{CONFIG_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with _save_lock:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CONFIG_PATH)
 
 
 # -- by-app profiles (card-251) ---------------------------------------------

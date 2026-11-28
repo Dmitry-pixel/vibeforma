@@ -27,6 +27,7 @@ from vibeforma import (
 from vibeforma.model_updates import (
     MODEL_UPDATE_DONE,
     MODEL_UPDATE_ERROR,
+    MODEL_UPDATE_FOUND,
     MODEL_UPDATE_IDLE,
     ModelUpdateActions,
 )
@@ -143,6 +144,21 @@ class _StubClient:
         if repo not in self.revisions:
             raise OSError("offline")
         return self.revisions[repo]
+
+
+class _ClickClient(_StubClient):
+    """The stub with one UI click: ``during`` runs just before the answer,
+    so the click lands while the pass is still on the network."""
+
+    def __init__(self, revisions, during):
+        super().__init__(revisions)
+        self.during = during
+
+    def revision(self, repo):
+        hook, self.during = self.during, None
+        if hook is not None:
+            hook()
+        return super().revision(repo)
 
 
 class _Downloads:
@@ -284,16 +300,19 @@ def test_a_model_without_a_marker_gets_a_baseline_not_an_offer(dirs):
         ("small", "sha-b")]
 
 
-def test_an_offline_revision_leaves_the_check_intact(dirs):
+def test_an_offline_pass_raises_and_writes_no_last_check(dirs):
+    """A pass that resolved nothing is a failure, not a clean "latest" (F50)."""
     models_dir, data_dir = dirs
     _write_model(models_dir / "small")
     client = _StubClient({})   # every repo raises OSError
 
-    offers = model_updates.check_catalog(
-        _cfg(), models_dir=str(models_dir), data_dir=str(data_dir),
-        client=client, cache_present=lambda _repo: False)
+    with pytest.raises(model_updates.ModelCheckError):
+        model_updates.check_catalog(
+            _cfg(), models_dir=str(models_dir), data_dir=str(data_dir),
+            client=client, cache_present=lambda _repo: False)
 
-    assert offers == []
+    state = model_updates.load_state(model_updates.state_path(str(data_dir)))
+    assert state["last_check"] == 0.0
 
 
 def test_local_model_folders_are_never_checked_or_updated(dirs, downloads):
@@ -364,6 +383,61 @@ def test_a_declined_revision_is_not_offered_after_a_restart(dirs, monkeypatch):
     third = _Host(cfg, _Engine(cfg))
     third.check_model_updates()
     assert third.pending_model_update == {"small": "sha-newer"}
+
+
+def test_a_failed_pass_keeps_the_previous_state_and_offer(dirs, monkeypatch):
+    """An offline pass must not report "latest" nor clear the pending (F50)."""
+    models_dir, data_dir = dirs
+    folder = _write_model(models_dir / "small")
+    model_updates.write_marker(str(folder), SMALL_REPO, "sha-old")
+    cfg = _cfg()
+    host = _Host(cfg, _Engine(cfg))
+    path = model_updates.state_path(str(data_dir))
+    _wire(monkeypatch, {SMALL_REPO: "sha-new"})
+
+    host.check_model_updates()
+
+    assert host.model_update_state == MODEL_UPDATE_FOUND
+    assert host.pending_model_update == {"small": "sha-new"}
+    first_check = model_updates.load_state(path)["last_check"]
+    assert first_check > 0
+
+    _wire(monkeypatch, {})   # offline now: every revision query fails
+    host.check_model_updates()
+
+    assert host.model_update_state == MODEL_UPDATE_FOUND
+    assert host.pending_model_update == {"small": "sha-new"}
+    # The failed pass writes no last_check, so the next pass is not deferred.
+    assert model_updates.load_state(path)["last_check"] == first_check
+
+    host.check_model_updates(manual=True)
+
+    assert host.model_update_state == MODEL_UPDATE_ERROR
+    assert host.pending_model_update == {"small": "sha-new"}
+
+
+def test_a_not_now_click_during_a_pass_is_not_lost(dirs, monkeypatch):
+    """The pass save must not overwrite a decline written mid-pass (F54)."""
+    models_dir, data_dir = dirs
+    folder = _write_model(models_dir / "small")
+    model_updates.write_marker(str(folder), SMALL_REPO, "sha-old")
+    cfg = _cfg()
+    host = _Host(cfg, _Engine(cfg))
+    _wire(monkeypatch, {SMALL_REPO: "sha-new"})
+    host.check_model_updates()
+    assert host.pending_model_update == {"small": "sha-new"}
+    path = model_updates.state_path(str(data_dir))
+
+    # The click lands after the pass read its snapshot, before it saves.
+    client = _ClickClient({SMALL_REPO: "sha-new"},
+                          lambda: host.decline_pending_model_update("small"))
+    monkeypatch.setattr(model_updates, "HfRevisionClient", lambda: client)
+
+    host.check_model_updates()
+
+    state = model_updates.load_state(path)
+    assert state["declined"] == {"small": "sha-new"}
+    assert host.pending_model_update == {}
 
 
 def test_a_new_revision_notifies_the_tray_once(dirs, monkeypatch):
@@ -549,6 +623,52 @@ def test_a_load_failure_restores_the_folder_cfg_and_the_working_model(
     assert not list(models_dir.glob(".backup-*"))
     assert host.model_update_state == MODEL_UPDATE_ERROR
     assert host.state == STATE_IDLE
+
+
+def test_a_rollback_that_cannot_delete_still_reports_the_failure(
+        dirs, monkeypatch, downloads):
+    """A failed folder restore must not cut the failure handling short (F57)."""
+    host, folder, cfg = _offer(dirs, monkeypatch)
+    models_dir, _data_dir = dirs
+    host.asr.fail_next = True
+    # The new folder refuses to go, as an open file does on Windows, so the
+    # restore cannot replace it; the worker must still run its failure path.
+    monkeypatch.setattr(model_updates.ModelUpdateTransaction, "_drop",
+                        lambda self, path: None)
+
+    host._model_update_worker({"model": "small", "repo": SMALL_REPO,
+                               "revision": "sha-new"})
+
+    assert cfg["model"] == "small"
+    assert host.asr.loaded == ["small", "small"]
+    assert host.model_update_state == MODEL_UPDATE_ERROR
+    assert host.state == STATE_IDLE
+    assert host.tray.messages[-1] == i18n.t(cfg, "notify.model_update_failed",
+                                            model="small")
+    assert any("rollback" in message for _level, message in host.log.lines)
+    # The old weights are not lost: they stay readable in the backup folder.
+    assert list(models_dir.glob(".backup-small-*"))
+
+
+def test_rollback_is_best_effort_when_the_new_folder_will_not_go(
+        tmp_path, monkeypatch):
+    models_dir = tmp_path / "models"
+    target = _write_model(models_dir / "small", tag=2)
+    backup = _write_model(models_dir / ".backup-small-x", tag=1)
+    monkeypatch.setattr(model_updates.ModelUpdateTransaction, "_drop",
+                        lambda self, path: None)
+    log = _Log()
+    tx = model_updates.ModelUpdateTransaction(
+        "small", SMALL_REPO, "sha-new", str(models_dir), log=log)
+    tx.swapped = True
+    tx.backup = str(backup)
+
+    tx.rollback()   # must not raise
+
+    assert target.is_dir() and backup.is_dir()
+    assert _tag(backup) == 1
+    assert tx.swapped is False
+    assert any("rollback" in message for _level, message in log.lines)
 
 
 def test_a_model_only_in_the_hf_cache_gets_a_copy_and_keeps_the_cache(

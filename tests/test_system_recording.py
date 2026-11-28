@@ -242,6 +242,34 @@ def test_the_writer_queue_is_bounded_and_drops_instead_of_growing(tmp_path):
     assert writer.close() is True
 
 
+# -- a late block after close is not lost silently (F2) --------------------
+def test_push_after_close_is_counted_as_a_dropped_block(tmp_path):
+    """A capture thread that outlived stop's bounded join can hand a block to a
+    writer that close() has already sealed. That block reaches no file, so
+    push() must refuse it and count it, never return a silent True (card-354
+    F2); Recorder's close then reports it through dropped_blocks."""
+    writer = system_recording.start_take(
+        {"system_recordings_dir": str(tmp_path)})
+    assert writer.close() is True
+
+    assert writer.push(np.zeros(FRAME, dtype=np.float32)) is False
+    assert writer.dropped_blocks == 1
+    assert writer.samples_written == 0
+    with wave.open(writer.path, "rb") as handle:
+        assert handle.getnframes() == 0
+
+
+def test_push_of_an_empty_block_after_close_is_still_true(tmp_path):
+    """A zero-length block carries nothing to lose, so it is accepted without
+    touching the drop counter; only a real block after close is refused."""
+    writer = system_recording.start_take(
+        {"system_recordings_dir": str(tmp_path)})
+    writer.close()
+
+    assert writer.push(np.zeros(0, dtype=np.float32)) is True
+    assert writer.dropped_blocks == 0
+
+
 # -- the real capture path writes the file -------------------------------
 def test_the_capture_path_writes_every_frame_and_stop_closes_the_file(tmp_path):
     pytest.importorskip("sounddevice")

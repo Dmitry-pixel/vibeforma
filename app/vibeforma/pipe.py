@@ -102,19 +102,32 @@ class _SecurityAttributes(ctypes.Structure):
                 ("bInheritHandle", wintypes.BOOL)]
 
 
-def _read_line(handle: int, kernel: Any) -> bytes:
-    """Read one newline-terminated UTF-8 line from a pipe."""
-    buffer = bytearray()
-    while len(buffer) < MAX_LINE:
+def _read_line(handle: int, kernel: Any, carry: bytearray | None = None) -> bytes:
+    """Read one newline-terminated UTF-8 line from a pipe.
+
+    A byte-mode pipe has no record boundaries: one ReadFile can hand over
+    several lines at once when the reader falls behind. Only the first line
+    is returned; the rest stays in `carry` for the next call, so a caller
+    that reads in a loop never loses an event and never parses two of them
+    as one document.
+    """
+    buffer = carry if carry is not None else bytearray()
+    end = buffer.find(b"\n")
+    while end < 0 and len(buffer) < MAX_LINE:
         chunk = ctypes.create_string_buffer(4096)
         read = wintypes.DWORD()
         ok = kernel.ReadFile(handle, chunk, 4096, ctypes.byref(read), None)
         if not ok or read.value == 0:
             break
         buffer.extend(chunk.raw[:read.value])
-        if b"\n" in buffer:
-            break
-    return bytes(buffer)
+        end = buffer.find(b"\n")
+    if end < 0:
+        line = bytes(buffer)
+        buffer.clear()
+        return line
+    line = bytes(buffer[:end])
+    del buffer[:end + 1]
+    return line
 
 
 def _write_line(handle: int, payload: dict[str, Any], kernel: Any) -> bool:
@@ -242,8 +255,9 @@ def request(payload: dict[str, Any], *, name: str | None = None,
         if not kernel.WriteFile(handle, body, len(body), ctypes.byref(written),
                                 None):
             raise PipeUnavailable("VibeForma did not accept the request")
+        carry = bytearray()
         while True:
-            raw = _read_line(handle, kernel)
+            raw = _read_line(handle, kernel, carry)
             if not raw.strip():
                 raise PipeUnavailable("VibeForma closed the pipe")
             message = json.loads(raw.decode("utf-8"))

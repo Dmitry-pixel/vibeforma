@@ -151,6 +151,30 @@ def test_junk_rows_are_ignored(tmp_path):
     assert rows == [{"from": "wrld", "to": "world", "count": 2}]
 
 
+# -- the cap and the write: add never reports a lost pair (card-370 F14) ----
+def test_a_full_store_evicts_the_oldest_pair_for_the_new(tmp_path):
+    path = str(tmp_path / "corrections.json")
+    store = dictlearn.Corrections(path)
+    for index in range(dictlearn.MAX_PAIRS):
+        assert store.add(f"heard{index:03d}", "fixed") == 1
+
+    assert store.add("latecomer", "fixednow") == 1
+
+    rows = dictlearn.suggestions(path, 1)
+    assert len(rows) == dictlearn.MAX_PAIRS
+    assert any(row["from"] == "latecomer" for row in rows)
+    assert not any(row["from"] == "heard000" for row in rows)
+    # the pair survived the next read, so a repeat counts instead of restarting
+    assert dictlearn.Corrections(path).add("latecomer", "fixednow") == 2
+
+
+def test_add_returns_zero_when_the_store_cannot_be_written(tmp_path):
+    path = tmp_path / "corrections.json"
+    path.mkdir()        # a directory cannot be replaced by corrections.json
+    assert dictlearn.Corrections(str(path)).add("wrld", "world") == 0
+    assert dictlearn.suggestions(str(path)) == []
+
+
 # -- add_pair: the one place a confirmed pair enters the dictionary ----------
 def test_add_pair_updates_cfg_and_saves():
     calls = []
@@ -170,7 +194,26 @@ def test_add_pair_does_not_duplicate_the_same_from():
     dictlearn.add_pair(cfg, None, "wrld", "world")
     dictlearn.add_pair(cfg, None, "WRLD", "world")
 
-    assert cfg["dictionary"] == [{"from": "wrld", "to": "world"}]
+    # one entry stays, and it is the confirmed one (card-370 F15)
+    assert cfg["dictionary"] == [{"from": "WRLD", "to": "world"}]
+
+
+def test_add_pair_replaces_the_same_from_instead_of_dropping_the_pair():
+    calls = []
+    cfg = {"dictionary": [{"from": "first", "to": "One"},
+                          {"from": "vibra", "to": ""},
+                          {"from": "last", "to": "Two"}]}
+
+    assert dictlearn.add_pair(cfg, lambda: calls.append(1),
+                              "VIBRA", "VibeForma")
+
+    assert cfg["dictionary"] == [{"from": "first", "to": "One"},
+                                 {"from": "VIBRA", "to": "VibeForma"},
+                                 {"from": "last", "to": "Two"}]
+    assert calls == [1]
+    # the replacement works now; the bias-only record used to win and stay
+    text, hits = dictionary.apply("vibra test", cfg["dictionary"])
+    assert (text, hits) == ("VibeForma test", 1)
 
 
 def test_add_pair_refuses_empty_or_identical_values():

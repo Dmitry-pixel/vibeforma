@@ -14,6 +14,7 @@ kept, never the whole dictated text.
 import contextlib
 import difflib
 import json
+import logging
 import os
 import threading
 
@@ -21,7 +22,7 @@ import dictionary
 from config import DATA_DIR
 
 MIN_COUNT = 2          # a suggestion is offered from this many repeats
-MAX_PAIRS = 200        # the store stops growing silently
+MAX_PAIRS = 200        # a full store evicts its oldest pair for the newest
 MAX_FROM = dictionary.MAX_FROM
 
 
@@ -78,7 +79,7 @@ class Corrections:
         self._lock = threading.Lock()
 
     def add(self, from_text, to_text):
-        """Count one replacement; returns its new count or 0 when unusable."""
+        """Count one replacement; returns its new count or 0 when not stored."""
         entry = dictionary.normalize([{"from": from_text, "to": to_text}])
         if not entry:
             return 0
@@ -92,8 +93,16 @@ class Corrections:
                     row["to"] = dst
                     break
             else:
+                if len(rows) >= MAX_PAIRS:
+                    # a full store drops its oldest pair so this new
+                    # correction survives the next read instead of being
+                    # truncated away by _read
+                    rows.pop(0)
                 rows.append({"from": src, "to": dst, "count": 1})
-            self._write(rows)
+            if not self._write(rows):
+                logging.getLogger("dictation").warning(
+                    "corrections: the pair %r -> %r was not stored", src, dst)
+                return 0
             for row in rows:
                 if (row["from"].casefold(), row["to"].casefold()) == key:
                     return row["count"]
@@ -136,6 +145,7 @@ class Corrections:
         return rows
 
     def _write(self, rows):
+        """True when the rows reached the file; a failed write is reported."""
         tmp = self.path + ".tmp"
         try:
             folder = os.path.dirname(self.path)
@@ -147,6 +157,8 @@ class Corrections:
         except OSError:
             with contextlib.suppress(OSError):
                 os.remove(tmp)
+            return False
+        return True
 
 
 def collect_correction(original, edited, path=None):
@@ -193,17 +205,28 @@ def add_pair(cfg, save, from_text, to_text):
 
     Both sides are required: the pair dialog is about a replacement, while
     a term without one belongs to the Dictionary tab's own Add. The pair is
-    normalized with the same rules; the list is de-duplicated
-    case-insensitively. save() persists the config when given. Returns
-    False when the pair is unusable or cfg is missing.
+    normalized with the same rules; an existing entry for the same "from"
+    (case-insensitive) is replaced in place, so a confirmed correction wins
+    over the old record instead of being dropped by the dedup. save()
+    persists the config when given. Returns False when the pair is unusable
+    or cfg is missing.
     """
     if not str(from_text or "").strip() or not str(to_text or "").strip():
         return False
     entry = dictionary.normalize([{"from": from_text, "to": to_text}])
     if cfg is None or not entry:
         return False
-    cfg["dictionary"] = dictionary.normalize(
-        list(cfg.get("dictionary") or []) + entry)
+    pair = entry[0]
+    key = pair["from"].casefold()
+    entries = list(cfg.get("dictionary") or [])
+    for index, item in enumerate(entries):
+        current = dictionary.normalize([item])
+        if current and current[0]["from"].casefold() == key:
+            entries[index] = pair
+            break
+    else:
+        entries.append(pair)
+    cfg["dictionary"] = dictionary.normalize(entries)
     if save is not None:
         save()
     return True

@@ -60,6 +60,27 @@ def test_normalize_caps_the_entry_list():
     assert len(dictionary.normalize(raw)) == dictionary.MAX_ENTRIES
 
 
+# -- NFC and the matcher-shaped key (card-370 F17) --------------------------
+def test_entries_and_text_meet_in_nfc():
+    entries = dictionary.normalize([{"from": "cafe\u0301", "to": "X"}])
+    assert entries == [{"from": "caf\u00e9", "to": "X"}]
+    text, count = dictionary.apply("a cafe\u0301 latte", entries)
+    assert (text, count) == ("a X latte", 1)
+    text, count = dictionary.apply("a cafe\u0301 latte",
+                                   [{"from": "caf\u00e9", "to": "X"}])
+    assert (text, count) == ("a X latte", 1)
+
+
+def test_the_hit_is_attributed_the_way_the_regex_matched_it():
+    # re.IGNORECASE folds U+0130 to a plain "i" while str.casefold keeps
+    # the dot; a table keyed by casefold missed every match of this entry
+    entries = dictionary.normalize([{"from": "\u0130stanbul", "to": "X"}])
+    text, count = dictionary.apply("istanbul today", entries)
+    assert (text, count) == ("X today", 1)
+    assert dictionary.changes("istanbul", entries) == [
+        {"from": "\u0130stanbul", "to": "X", "count": 1}]
+
+
 def test_hotwords_use_the_target_form():
     entries = [{"from": "vibra", "to": "VibeForma"},
                {"from": "bias", "to": ""}]
@@ -99,6 +120,24 @@ def test_profile_merge_without_a_profile_keeps_the_global_list():
     assert dictionary.merge([{"from": "a", "to": "b"}], None) == [
         {"from": "a", "to": "b"}]
     assert dictionary.merge(None, None) == []
+
+
+# -- a bias-only profile entry keeps the global replacement (card-370 F16) --
+def test_profile_bias_only_term_keeps_the_global_replacement():
+    merged = dictionary.merge([{"from": "vibra", "to": "VibeForma"}],
+                              [{"from": "vibra", "to": ""}])
+    assert merged == [{"from": "vibra", "to": "VibeForma"}]
+    text, count = dictionary.apply("vibra test", merged)
+    assert (text, count) == ("VibeForma test", 1)
+    assert dictionary.hotword_terms(merged) == ["VibeForma"]
+
+
+def test_profile_bias_only_term_without_a_global_pair_stays_bias_only():
+    merged = dictionary.merge([{"from": "other", "to": "Thing"}],
+                              [{"from": "vibra", "to": ""}])
+    assert merged == [{"from": "vibra", "to": ""},
+                      {"from": "other", "to": "Thing"}]
+    assert dictionary.hotword_terms(merged) == ["vibra", "Thing"]
 
 
 def test_hotwords_selection_keeps_a_frequent_correction_before_the_cut():

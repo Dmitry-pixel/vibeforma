@@ -21,6 +21,7 @@ PASTE_DELAY_S = 0.03   # before the paste, let the clipboard settle
 AFTER_DELAY_S = 0.06   # after the paste so slow apps register it
 RESTORE_DELAY_S = 1.0  # give the target app time to read the clipboard
 UNDO_VK = 0x5A         # VK_Z: layout-independent Ctrl+Z
+CF_UNICODETEXT = 13    # the text format pyperclip pastes and copies back
 SELECTION_MAX_CHARS = 400  # a selected term or phrase, never a document
 SELECTION_POLL_S = 0.02    # clipboard settle step after the copy keystroke
 SELECTION_POLLS = 10       # the copy never blocks a take for more than ~0.2 s
@@ -63,16 +64,27 @@ def read_selected_text(log: logging.Logger | None = None) -> str:
     """
     prev = None
     prev_known = False
+    prev_non_text = False
     try:
         prev = pyperclip.paste()
         prev_known = True
+        if not prev:
+            # An empty text read is either an empty clipboard or a file or
+            # image one; restoring "" over the second would wipe it.
+            prev_non_text = clipboard_has_non_text_content()
     except Exception as e:  # noqa: BLE001 - no readable clipboard means no selection
         if log:
             log.debug("Selected text: clipboard unreadable: %s", e)
     # The take was just opened with the combo: Ctrl and Alt may still be
     # down, and Ctrl+Alt+Insert copies nothing. A short wait keeps the
-    # selection read working on the first attempt.
-    wait_for_modifiers_released(0.6, log=log)
+    # selection read working on the first attempt; when the wait times out
+    # the read is skipped instead — under the held combo the keystroke
+    # copies nothing and lands in the active window as that app's shortcut.
+    if not wait_for_modifiers_released(0.6, log=log):
+        if log:
+            log.debug("Selected text: modifiers still held — the selection "
+                      "read is skipped")
+        return ""
     before = clipboard_sequence()
     try:
         kb = Controller()
@@ -106,14 +118,19 @@ def read_selected_text(log: logging.Logger | None = None) -> str:
         if cut > 0:
             flat = flat[:cut]
     if prev_known:
-        try:
-            # Only put the previous clipboard back when nothing else has
-            # replaced our reading meanwhile.
-            if pyperclip.paste() == text:
-                pyperclip.copy(prev)
-        except Exception as e:  # noqa: BLE001 - a restore failure must not break a take
+        if prev_non_text:
             if log:
-                log.debug("Selected text: clipboard restore failed: %s", e)
+                log.debug("Selected text: the clipboard held files or "
+                          "images — restoring it is not possible")
+        else:
+            try:
+                # Only put the previous clipboard back when nothing else has
+                # replaced our reading meanwhile.
+                if pyperclip.paste() == text:
+                    pyperclip.copy(prev)
+            except Exception as e:  # noqa: BLE001 - a restore failure must not break a take
+                if log:
+                    log.debug("Selected text: clipboard restore failed: %s", e)
     return flat.strip()
 
 
@@ -281,6 +298,34 @@ def clipboard_sequence() -> int:
         return 0
 
 
+def clipboard_has_non_text_content() -> bool:
+    """True when the clipboard carries data but offers no text format.
+
+    pyperclip reads CF_UNICODETEXT only and answers "" for a clipboard of
+    files or images just like for an empty one. IsClipboardFormatAvailable
+    and CountClipboardFormats tell the two apart, so a restore that could
+    only wipe the user's content is skipped and reported instead. A
+    clipboard this process cannot read reports no non-text content and
+    keeps the ordinary restore path.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+        if user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            return False
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            return bool(user32.CountClipboardFormats())
+        finally:
+            user32.CloseClipboard()
+    except Exception:  # noqa: BLE001 - a clipboard another process holds open
+        return False
+
+
 def modifier_down() -> bool:
     """True while a physical modifier key is held (Ctrl, Alt, Shift, Win).
 
@@ -398,16 +443,28 @@ def insert_text(text: str, restore_clipboard: bool = True,
 
     When the foreground window differs from target_hwnd the text stays in
     the clipboard and RESULT_COPIED is returned — never a paste into a
-    foreign window. When the clipboard write keeps failing (a busy clipboard)
-    after CLIPBOARD_COPY_ATTEMPTS tries, RESULT_ERROR is returned and no
-    clipboard exception escapes. undo_state, when given, receives the
-    previous clipboard ("prev") and whether it was readable ("prev_known").
+    foreign window; the window is compared again right before the
+    keystroke, after the settle delay. A paste sent while the combo is
+    still physically held is also reported as RESULT_COPIED: the keystroke
+    goes out, but under a held Ctrl or Alt no app treats it as a paste.
+    When the clipboard write keeps failing (a busy clipboard) after
+    CLIPBOARD_COPY_ATTEMPTS tries, RESULT_ERROR is returned and no
+    clipboard exception escapes. A previous clipboard that carried files
+    or images, not text, is never "restored" with an empty text write: the
+    restore is skipped and reported as impossible. undo_state, when given,
+    receives the previous clipboard ("prev") and whether it was readable
+    ("prev_known").
     """
     prev = None
     prev_known = False
+    prev_non_text = False
     try:
         prev = pyperclip.paste()
         prev_known = True
+        if not prev:
+            # An empty text read is either an empty clipboard or a file or
+            # image one; restoring "" over the second would wipe it.
+            prev_non_text = clipboard_has_non_text_content()
     except Exception as e:  # noqa: BLE001 - a failed dialog must not abort
         if log:
             log.warning("Failed to read the clipboard: %s", e)
@@ -445,6 +502,12 @@ def insert_text(text: str, restore_clipboard: bool = True,
 
     kb = Controller()
     time.sleep(PASTE_DELAY_S)
+    # Focus can still move during the delay: compare the window once more
+    # right before the keystroke, so the aim never lands in a foreign one.
+    if target_hwnd and get_foreground_hwnd() != target_hwnd:
+        if log:
+            log.info("Target window changed — the text is in the clipboard")
+        return RESULT_COPIED
     if paste_method == "shift_insert":
         # Layout-independent: Ctrl+V with a Russian keyboard layout never
         # pastes (measured 2026-11-19); Shift+Insert works on every layout.
@@ -462,13 +525,27 @@ def insert_text(text: str, restore_clipboard: bool = True,
         else:
             log.info("Pasted %d chars", len(text))
 
-    if restore_clipboard and prev_known and keys_clean:
-        threading.Thread(target=_restore, args=(prev, own_seq, text, log),
-                         daemon=True).start()
-    elif restore_clipboard and prev_known and log:
-        # The shortcut may have gone missing under the held combo: the text
-        # stays on the clipboard as the fallback the person can paste by hand.
-        log.info("Paste may have missed — the text stays in the clipboard")
+    if restore_clipboard and prev_known:
+        if prev_non_text:
+            # Our own copy already dropped the foreign formats and an empty
+            # text read cannot bring them back: the clipboard keeps the
+            # dictated text rather than get wiped by a restore of "".
+            if log:
+                log.info("The clipboard held files or images — restoring it "
+                         "is not possible")
+        elif keys_clean:
+            threading.Thread(target=_restore, args=(prev, own_seq, text, log),
+                             daemon=True).start()
+        elif log:
+            # The shortcut may have gone missing under the held combo: the text
+            # stays on the clipboard as the fallback the person can paste by hand.
+            log.info("Paste may have missed — the text stays in the clipboard")
+    if not keys_clean:
+        # Under a still-held combo the keystroke is not a paste in any app
+        # (measured 2026-11-26): report the text as copied, not pasted, so
+        # the caller keeps the clipboard fallback and offers no undo for a
+        # paste that did not land.
+        return RESULT_COPIED
     return RESULT_PASTED
 
 

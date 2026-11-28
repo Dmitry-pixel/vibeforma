@@ -742,3 +742,101 @@ def test_toggle_listener_takes_a_canonical_combo_for_hotkey_aliases(
     assert list(created[0].mapping) == ["<ctrl>+<alt>+<space>"]
     keyboard.HotKey.parse(next(iter(created[0].mapping)))  # the real parser
     listener.stop()
+
+
+# -- an unusable combo rolls back instead of raising (F12) -----------------
+# A hand-edited config.json can carry a combination pynput refuses to parse:
+# an empty string, a Cyrillic letter, or a repeated key. start() used to
+# launch the worker before building the list, so the parse error escaped as a
+# ValueError (killing the app on boot) and left the worker running with no
+# listener. The combo is now checked before anything starts, with a logged
+# fallback to the default.
+
+@pytest.mark.parametrize(("bad", "expected", "warned"), [
+    ("", "<ctrl>+<alt>+<space>", True),                       # empty
+    ("ctrl+\u0444", "<ctrl>+<alt>+<space>", True),         # a Cyrillic letter
+    ("ctrl+ctrl+space", "<ctrl>+<space>", False),             # a duplicate
+])
+def test_an_unusable_toggle_combo_falls_back_without_raising(
+        monkeypatch, bad, expected, warned):
+    from pynput import keyboard
+
+    created = []
+
+    class ParsingHotKeys:
+        """Stands in for GlobalHotKeys, which parses every key on start()."""
+
+        def __init__(self, mapping):
+            for combo in mapping:
+                keyboard.HotKey.parse(combo)     # raises on a bad combo
+            self.mapping = mapping
+            self.daemon = False
+            created.append(self)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(hotkey_mod.keyboard, "GlobalHotKeys", ParsingHotKeys)
+    log = RecordingLog()
+    listener = hotkey_mod.Hotkey(bad, lambda: None, log)
+
+    listener.start()        # used to raise ValueError out of start()
+
+    assert list(created[0].mapping) == [expected]
+    assert ("unusable" in "\n".join(log.lines)) is warned
+    listener.stop()
+
+
+def test_an_unusable_hold_combo_falls_back_so_the_combo_fires(monkeypatch):
+    listeners = install_hook_thread_listener(monkeypatch)
+    log = RecordingLog()
+    downs, ups = [], []
+    hold = HoldHotkey("", lambda: downs.append(1),
+                      lambda: ups.append(1), log)
+
+    hold.start()            # an empty combo used to leave the tracker empty
+
+    assert sorted(hold._tracker.keys) == ["alt", "ctrl", "space"]
+    assert any("unusable" in line for line in log.lines)
+
+    listener = listeners[0]
+    for name in ("ctrl_l", "alt_l", "space"):
+        listener.on_press(FakeKey(name=name))
+    assert downs == [1]     # the rolled-back default actually fires
+    listener.on_release(FakeKey(name="space"))
+    assert ups == [1]
+    hold.stop()
+
+
+def test_the_worker_is_not_left_orphaned_by_a_bad_combo(monkeypatch):
+    # The combo is resolved before the worker launches, so after a fallback
+    # the hotkey-worker thread is stopped cleanly and never left running with
+    # no listener behind it.
+    created = []
+
+    class StubGlobalHotKeys:
+        def __init__(self, mapping):
+            self.mapping = mapping
+            self.daemon = False
+            created.append(self)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(hotkey_mod.keyboard, "GlobalHotKeys",
+                        StubGlobalHotKeys)
+    listener = hotkey_mod.Hotkey("ctrl+\u0444", lambda: None, RecordingLog())
+    assert listener._worker._thread is None   # nothing started in __init__
+
+    listener.start()
+
+    assert created[0].mapping  # the listener did bind, on the default combo
+    listener.stop()
+    assert wait_until(lambda: threads_named("hotkey-worker") == [])
+

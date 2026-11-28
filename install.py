@@ -10,9 +10,10 @@ Usage:
 
 Without an explicit --model the installer asks: a Tk choice dialog (model
 and recognition language) on an interactive run, the configured model when
-config.json already exists, small on CPU / large-v3-turbo on CUDA silently
-on an unattended run. The recognition language defaults to the Windows
-locale, en when it has no matching code.
+config.json already exists (a catalog name, or a CT2 model folder / Hugging
+Face repo id that is already on disk), small on CPU / large-v3-turbo on CUDA
+silently on an unattended run. The recognition language defaults to the
+Windows locale, en when it has no matching code.
 
 The install is a transaction. The environment is checked before anything is
 written; the first failed step stops the chain (no shortcuts, no config, no
@@ -79,13 +80,16 @@ from install_env import (
     check_windows,
     check_writable,
     choose_setup,
+    choose_target,
     default_model,
     detect_compute,
     free_bytes,
+    hf_hub_cache_dir,
     installer_language,
     installer_text,
     language_from_locale,
     looks_like_install,
+    model_is_local,
     protected_reason,
     stdin_tty,
     supported_languages,
@@ -134,11 +138,13 @@ __all__ = [
     _existing_ancestor, _quote, _tail, app_version,
     ask_console, backup_target, check_arch, check_disk,
     check_python_version, check_windows, check_writable, choose_setup,
-    cleanup_fresh, copy_app, copy_test_wav, default_model,
-    detect_compute, free_bytes, installer_language, installer_text,
+    choose_target, cleanup_fresh, copy_app, copy_test_wav, default_model,
+    detect_compute, free_bytes, hf_hub_cache_dir,
+    installer_language, installer_text,
     language_from_locale, legacy_detected, legacy_dir, log_path_default,
     looks_like_install, make_shortcuts, make_venv,
-    migrate_legacy, model_description, model_step, pip_install,
+    migrate_legacy, model_description, model_is_local,
+    model_step, pip_install,
     plan, product_entries, protected_reason, remove_legacy_shortcuts,
     remove_uninstall_entry, requirements_file, restore_target,
     rollback_existing,
@@ -147,24 +153,6 @@ __all__ = [
     uninstall_entry_values, windows_language, write_config, write_marker,
     write_ps1, write_uninstall_entry,
 ]
-
-
-def choose_target(ask=None, interactive=None):
-    """Where to install: a console question, the default when unattended."""
-    tty = stdin_tty() if interactive is None else interactive
-    if not tty:
-        return DEFAULT_TARGET
-    asker = input if ask is None else ask
-    question = (f"\u041f\u0430\u043f\u043a\u0430 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438"
-                f" [{DEFAULT_TARGET}]: ")
-    try:
-        answer = asker(question)
-    except EOFError:
-        return DEFAULT_TARGET
-    answer = (answer or "").strip().strip('"').strip("'")
-    if not answer:
-        return DEFAULT_TARGET
-    return os.path.abspath(os.path.expanduser(os.path.expandvars(answer)))
 
 
 def run(args, log):
@@ -190,6 +178,7 @@ def run(args, log):
         log.start()
         log.write("[X] Unknown model {} - available: {}".format(model, ", ".join(MODELS)))
         return 1
+    local_model = False
     if not model:
         # an existing installation keeps its configured model
         cfg_path = os.path.join(target, "config.json")
@@ -200,6 +189,13 @@ def run(args, log):
                 if configured in MODELS:
                     model = configured
                     log.write(f"Existing config found - model {configured}")
+                elif not args.dry_run and model_is_local(configured):
+                    # a CT2 folder or a cached repo id: keep it, and neither
+                    # download the catalog default nor reserve space for it
+                    # (card-354 F52)
+                    model = configured
+                    local_model = True
+                    log.write(f"Existing config found - local model {configured}")
             except (OSError, ValueError):
                 pass
     if not model and not args.dry_run:
@@ -214,8 +210,12 @@ def run(args, log):
         model = default_model(device)   # dry-run: plan only, no dialog
 
     log.write(f"Target folder: {target}")
-    log.write(f"Model: {model} (~{MODEL_GB[model]:.1f} GB)   "
-              f"Device: {device} ({compute})   Language: {language}")
+    if local_model:
+        log.write(f"Model: {model} (already on disk, nothing to download)   "
+                  f"Device: {device} ({compute})   Language: {language}")
+    else:
+        log.write(f"Model: {model} (~{MODEL_GB[model]:.1f} GB)   "
+                  f"Device: {device} ({compute})   Language: {language}")
     log.write("-" * 62)
 
     created = not os.path.exists(target)
@@ -229,7 +229,9 @@ def run(args, log):
                 f"the target {target} is protected ({reason}); choose a normal folder "
                 "such as the default")
         state = target_state(target)
-        check_disk(target, model)
+        if not local_model:
+            # the disk gate sizes the model download; a local model has none
+            check_disk(target, model)
         if not args.dry_run:
             check_writable(target)
     except InstallError as error:
@@ -282,8 +284,13 @@ def run(args, log):
         step(log, "Dependencies (pip)",
              f"pip install -r {requirements_file(device)}",
              lambda: pip_install(target, vp, device, log))
-        step(log, f"Model {model}", "probe cache, otherwise download",
-             lambda: model_step(target, model, vp, log))
+        if local_model:
+            log.write("")
+            log.write(f"[step] Model {model} - stays as configured, "
+                      "no probe, no download")
+        else:
+            step(log, f"Model {model}", "probe cache, otherwise download",
+                 lambda: model_step(target, model, vp, log))
         step(log, "config.json", "write or fix model, device and language",
              lambda: write_config(target, model, device, compute, language,
                                   log, ask=ask_console))

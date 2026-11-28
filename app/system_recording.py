@@ -167,15 +167,25 @@ class WavWriter:
         return self.samples_written / float(SAMPLE_RATE)
 
     def push(self, frame: Any) -> bool:
-        """Queue one frame; False when the queue is full (memory is bounded)."""
+        """Queue one frame; False when closed or the queue is full.
+
+        ``close`` joins the writer thread and seals the file, so a block handed
+        over after it (the capture thread that outlived ``stop``'s bounded
+        join) can reach nothing. It is counted as dropped, never accepted
+        with a True that hides the lost frame (card-354 F2).
+        """
         block = pcm_bytes(frame)
         if not block:
             return True
-        try:
-            self._queue.put_nowait(block)
-        except queue.Full:
-            self.dropped_blocks += 1
-            return False
+        with self._lifecycle:
+            if self._is_closed:
+                self.dropped_blocks += 1
+                return False
+            try:
+                self._queue.put_nowait(block)
+            except queue.Full:
+                self.dropped_blocks += 1
+                return False
         return True
 
     def close(self) -> bool:

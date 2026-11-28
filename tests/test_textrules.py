@@ -124,6 +124,33 @@ def test_lists_turn_a_spoken_row_into_a_numbered_list(text, expected):
     assert textrules.lists(text) == expected
 
 
+# -- the last item keeps its closing mark (card-370 F4) ---------------------
+@pytest.mark.parametrize("mark", ["?", "!", "\u2026"])
+def test_the_last_item_keeps_its_closing_mark(mark):
+    # "First, bread, second, milk{mark} And bye." -- the mark belongs to the
+    # item, like it does for every item before the last one
+    text = ("\u041f\u0435\u0440\u0432\u043e\u0435, \u0445\u043b\u0435\u0431, "
+            "\u0432\u0442\u043e\u0440\u043e\u0435, \u043c\u043e\u043b\u043e\u043a\u043e"
+            + mark +
+            " \u0418 \u043f\u043e\u043a\u0430.")
+    expected = ("1. \u0445\u043b\u0435\u0431\n"
+                "2. \u043c\u043e\u043b\u043e\u043a\u043e" + mark + "\n\n"
+                "\u0418 \u043f\u043e\u043a\u0430.")
+    assert textrules.lists(text) == expected
+
+
+def test_the_last_question_stays_with_its_item_in_a_full_sentence():
+    # "First, buy bread. Second, are you home? Call mom."
+    text = ("\u041f\u0435\u0440\u0432\u043e\u0435, \u043a\u0443\u043f\u0438\u0442\u044c "
+            "\u0445\u043b\u0435\u0431. \u0412\u0442\u043e\u0440\u043e\u0435, "
+            "\u0442\u044b \u0434\u043e\u043c\u0430? "
+            "\u041f\u043e\u0437\u0432\u043e\u043d\u0438 \u043c\u0430\u043c\u0435.")
+    expected = ("1. \u043a\u0443\u043f\u0438\u0442\u044c \u0445\u043b\u0435\u0431\n"
+                "2. \u0442\u044b \u0434\u043e\u043c\u0430?\n\n"
+                "\u041f\u043e\u0437\u0432\u043e\u043d\u0438 \u043c\u0430\u043c\u0435.")
+    assert textrules.lists(text) == expected
+
+
 @pytest.mark.parametrize("text", [
     "\u042f \u043a\u0443\u043f\u0438\u043b \u043e\u0434\u0438\u043d \u0431\u0438\u043b\u0435\u0442 \u0438 \u0434\u0432\u0430 \u0436\u0443\u0440\u043d\u0430\u043b\u0430.",
     "\u041e\u0434\u0438\u043d \u043c\u043e\u0439 \u0434\u0440\u0443\u0433, \u0434\u0432\u0430 \u0435\u0433\u043e \u0442\u043e\u0432\u0430\u0440\u0438\u0449\u0430 \u043f\u0440\u0438\u0448\u043b\u0438.",

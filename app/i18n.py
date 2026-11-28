@@ -40,10 +40,23 @@ def _load_file(locale):
         return {}
 
 
+def _strings(locale):
+    """One locale file as a string map.
+
+    A hand-dropped file is not guaranteed to be an object of strings, and a
+    number or a list reaches the UI as a crash: anything that is not a
+    string reads as missing, so the key falls back to en and then to itself.
+    """
+    data = _load_file(locale)
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, str)}
+
+
 def _load(locale):
     if locale not in _CACHE:
-        strings = dict(_load_file("en"))       # en fallback under everything
-        strings.update(_load_file(locale))     # chosen locale on top
+        strings = _strings("en")                # en fallback under everything
+        strings.update(_strings(locale))        # chosen locale on top
         _CACHE[locale] = strings
     return _CACHE[locale]
 

@@ -9,6 +9,7 @@ included. Russian frequent words in the validation data are written as
 \\u escapes so the source stays ASCII (project rule).
 """
 import json
+import unicodedata
 
 import dictionary
 
@@ -39,18 +40,27 @@ _FREQUENT_WORDS = frozenset({
 
 
 def _clean(entry):
-    """One entry as {"trigger", "text"} or None when unusable."""
+    """One entry as {"trigger", "text"} in NFC, or None when unusable.
+
+    A trigger or text longer than the cap is rejected, not cut. A silent
+    truncation saves a pair the person never wrote: a trigger trimmed in the
+    middle of a word then matches nothing, and a trimmed text loses its tail,
+    yet both still come back as "Added".
+    """
     if isinstance(entry, (list, tuple)) and len(entry) >= 2:
         entry = {"trigger": entry[0], "text": entry[1]}
     if not isinstance(entry, dict):
         return None
-    trigger = str(entry.get("trigger") or "").strip()
-    text = str(entry.get("text") or "").strip()
+    trigger = unicodedata.normalize(
+        "NFC", str(entry.get("trigger") or "")).strip()
+    text = unicodedata.normalize("NFC", str(entry.get("text") or "")).strip()
     if not trigger or not text:
         return None
     if trigger.casefold() == text.casefold():
         return None
-    return {"trigger": trigger[:MAX_TRIGGER], "text": text[:MAX_TEXT]}
+    if len(trigger) > MAX_TRIGGER or len(text) > MAX_TEXT:
+        return None
+    return {"trigger": trigger, "text": text}
 
 
 def normalize(entries):

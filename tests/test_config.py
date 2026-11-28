@@ -1,6 +1,8 @@
 """config.json: defaults, merge, corrupt fallback, atomic save, version gate."""
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 import config
@@ -116,3 +118,53 @@ def test_load_dict_still_merges_after_non_dict_guard(config_path):
 
     assert cfg["language"] == "ru"
     assert cfg["model"] == config.DEFAULTS["model"]
+
+
+def test_concurrent_saves_publish_whole_documents(config_path, monkeypatch):
+    """F27: one save at a time, and every writer its own temporary file.
+
+    The HUD thread, the tray and the model worker all call save(). With one
+    fixed name the threads shared the temporary file: a replace could move
+    the other writer's half, and load() then read the config as broken and
+    answered with the defaults.
+    """
+    names = []
+    inside = []
+    overlapped = []
+    real_replace = os.replace
+
+    def watched_replace(src, dst):
+        names.append(src)
+        if inside:
+            overlapped.append(src)
+        inside.append(src)
+        time.sleep(0.02)   # the window the unsynchronized save lost
+        inside.pop()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(config.os, "replace", watched_replace)
+
+    snapshots = [{"language": "ru", "pad": "x" * (400 * i)}
+                 for i in range(1, 5)]
+    start = threading.Barrier(len(snapshots))
+    raised = []
+
+    def worker(snapshot):
+        try:
+            start.wait()
+            config.save(snapshot)
+        except Exception as e:  # noqa: BLE001 - reported to the main thread
+            raised.append(e)
+
+    threads = [threading.Thread(target=worker, args=(s,)) for s in snapshots]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert raised == []
+    assert overlapped == []
+    assert len(set(names)) == len(names) == len(snapshots)
+    assert str(config_path) + ".tmp" not in names
+    assert json.loads(config_path.read_text(encoding="utf-8")) in snapshots
+    assert not list(config_path.parent.glob("config.json.*.tmp"))

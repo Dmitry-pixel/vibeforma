@@ -79,11 +79,28 @@ def test_normalize_drops_duplicates_and_invalid_items():
     assert entries == [{"trigger": "cat", "text": "dog"}]
 
 
-def test_normalize_caps_trigger_and_text_length():
-    entries = snippets.normalize([
-        {"trigger": "a" * 100, "text": "t" * 3000}])
-    assert entries[0]["trigger"] == "a" * snippets.MAX_TRIGGER
-    assert entries[0]["text"] == "t" * snippets.MAX_TEXT
+def test_normalize_refuses_pairs_over_the_limits():
+    # over the cap the pair is refused, not cut and kept (card-370 F19):
+    # a trigger trimmed mid-word matches nothing, and a trimmed text
+    # silently loses its tail
+    assert snippets.normalize([
+        {"trigger": "a" * (snippets.MAX_TRIGGER + 1), "text": "t"}]) == []
+    assert snippets.normalize([
+        {"trigger": "t", "text": "x" * (snippets.MAX_TEXT + 1)}]) == []
+    kept = snippets.normalize([
+        {"trigger": "a" * snippets.MAX_TRIGGER,
+         "text": "x" * snippets.MAX_TEXT}])
+    assert kept == [{"trigger": "a" * snippets.MAX_TRIGGER,
+                     "text": "x" * snippets.MAX_TEXT}]
+
+
+def test_an_overlong_trigger_is_neither_mangled_nor_fired_half():
+    phrase = ("word " * 20)[:snippets.MAX_TRIGGER + 19]
+    pair = [{"trigger": phrase, "text": "T"}]
+    assert snippets.normalize(pair) == []
+    # the shared engine sees the same rules: the raw list cannot expand text
+    text, count = snippets.apply(phrase + " today", pair)
+    assert (text, count) == (phrase + " today", 0)
 
 
 def test_normalize_caps_the_pair_list():

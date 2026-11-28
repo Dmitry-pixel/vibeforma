@@ -4,7 +4,8 @@ Entries live in config.json under "dictionary": a list of
 {"from": <term as recognized>, "to": <replacement>}. An entry without "to"
 only biases the model. Replacement is literal and case-insensitive; the
 longest term wins; one pass, so a replacement is never re-processed by
-another rule.
+another rule. Entries and text are compared in Unicode NFC so a term typed
+in a different normalization still matches.
 
 The prompt side is ``hotwords``: faster-whisper copies it into the prompt of
 every 30 s window, while ``initial_prompt`` seeds the first one only. A pair
@@ -14,6 +15,7 @@ to the library's half-prompt budget.
 """
 import json
 import re
+import unicodedata
 
 MAX_ENTRIES = 500
 MAX_FROM = 80
@@ -25,13 +27,13 @@ MAX_PROMPT = 223
 
 
 def _clean(entry):
-    """One entry as {"from", "to"} or None when unusable."""
+    """One entry as {"from", "to"} in NFC, or None when unusable."""
     if isinstance(entry, (list, tuple)) and len(entry) >= 2:
         entry = {"from": entry[0], "to": entry[1]}
     if not isinstance(entry, dict):
         return None
-    src = str(entry.get("from") or "").strip()
-    dst = str(entry.get("to") or "").strip()
+    src = unicodedata.normalize("NFC", str(entry.get("from") or "")).strip()
+    dst = unicodedata.normalize("NFC", str(entry.get("to") or "")).strip()
     if not src or src == dst:
         return None
     return {"from": src[:MAX_FROM], "to": dst[:MAX_TO]}
@@ -60,9 +62,23 @@ def merge(base, profile):
 
     An app profile may rename a term the global list already carries: the
     profile entry wins and the global duplicate is gone, so one window never
-    runs two rules for the same word. Everything else keeps its order.
+    runs two rules for the same word. A profile entry without a replacement
+    inherits the global one instead of erasing it: a bias-only term must not
+    cancel the global replacement. Everything else keeps its order.
     """
-    return normalize([*(profile or []), *(base or [])])
+    base_entries = normalize(base)
+    global_to = {}
+    for entry in base_entries:
+        if entry["to"]:
+            global_to.setdefault(entry["from"].casefold(), entry["to"])
+    profile_entries = []
+    for entry in normalize(profile):
+        if not entry["to"]:
+            held = global_to.get(entry["from"].casefold())
+            if held:
+                entry = {"from": entry["from"], "to": held}
+        profile_entries.append(entry)
+    return normalize([*profile_entries, *base_entries])
 
 
 def _pattern(term):
@@ -74,30 +90,35 @@ def _pattern(term):
 
 
 # ponytail: one literal regex pass shared by dictionary and snippets; ceiling:
-# two keys per entry and no backreferences; upgrade: a compiled matcher per list.
+# one named group per entry and no backreferences; upgrade: a compiled
+# matcher per list.
 def replace_pairs(text, entries, source, target):
     """One literal case-insensitive pass over normalized pairs; the longest wins.
 
     The dictionary and the snippets share this engine: each names its own
     pair keys. An entry without a target never replaces, and a replacement
-    is never re-processed by another entry in the same pass.
+    is never re-processed by another entry in the same pass. Text and pairs
+    meet in Unicode NFC, and every hit is attributed to the entry whose own
+    group matched it, so the lookup can never disagree with the matcher the
+    way a casefolded table disagrees with the regex on U+0130.
     """
     active = [entry for entry in entries if entry[target]]
     if not text or not active:
         return text, {}
+    text = unicodedata.normalize("NFC", text)
     active.sort(key=lambda entry: len(entry[source]), reverse=True)
-    table = {entry[source].casefold(): entry[target] for entry in active}
-    rx = re.compile("|".join(_pattern(entry[source]) for entry in active),
-                    re.IGNORECASE)
+    owners = {f"pair{index}": entry
+              for index, entry in enumerate(active)}
+    rx = re.compile("|".join(
+        f"(?P<{name}>{_pattern(entry[source])})"
+        for name, entry in owners.items()), re.IGNORECASE)
     counts = {}
 
     def _hit(match):
-        key = match.group(0).casefold()
-        value = table.get(key)
-        if value is None:
-            return match.group(0)
+        entry = owners[match.lastgroup]
+        key = entry[source].casefold()
         counts[key] = counts.get(key, 0) + 1
-        return value
+        return entry[target]
 
     return rx.sub(_hit, text), counts
 

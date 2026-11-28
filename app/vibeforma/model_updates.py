@@ -61,6 +61,14 @@ class ModelUpdateError(RuntimeError):
     """The update could not be installed; the previous folder is restored."""
 
 
+class ModelCheckError(RuntimeError):
+    """No installed model revision resolved this pass.
+
+    The result is unknown, not "latest": the caller keeps the previous
+    offer as it is, and the pass writes no ``last_check`` (card-354 F50).
+    """
+
+
 # -- marker ----------------------------------------------------------------
 def marker_path(folder: str) -> str:
     """The sidecar marker path inside one model folder."""
@@ -99,6 +107,13 @@ def write_marker(folder: str, repo: str, revision: str,
 
 
 # -- durable check state ---------------------------------------------------
+# One lock for every read-modify-write of the durable state file: a pass
+# runs on a background thread and writes its snapshot after the network,
+# so a "Not now" click from the UI thread must not be lost under it
+# (card-354 F54).
+_STATE_LOCK = threading.Lock()
+
+
 def state_path(data_dir: str) -> str:
     """Where the durable check state lives: beside config.json, not in HF."""
     return os.path.join(data_dir, STATE_NAME)
@@ -218,6 +233,13 @@ def check_catalog(cfg: dict[str, Any], *, models_dir: str, data_dir: str,
     folder without a marker records its current revision as a baseline on the
     first pass and is never offered by that pass. ``model_folders`` (the
     person's own CT2 folders) are not catalog names and never enter here.
+
+    One unreachable repo is skipped and the rest of the pass stands; a pass
+    whose every revision query failed raises ``ModelCheckError`` and writes
+    nothing, so the previous offer and the next due time survive it. The
+    state file is re-read under ``_STATE_LOCK`` before the save, so a
+    decline clicked during the pass is never overwritten and is honoured by
+    the returned offers.
     """
     import asr
     import model_catalog
@@ -227,6 +249,8 @@ def check_catalog(cfg: dict[str, Any], *, models_dir: str, data_dir: str,
     state = load_state(path)
     present = cache_present or cached_locally
     offers: list[UpdateOffer] = []
+    asked = 0
+    resolved = 0
     for model in model_catalog.MODELS:
         folder = os.path.join(models_dir, model)
         repo = str(asr._repo_id(model))
@@ -241,12 +265,14 @@ def check_catalog(cfg: dict[str, Any], *, models_dir: str, data_dir: str,
                 installed = False
         if not installed:
             continue
+        asked += 1
         try:
             remote = str(client.revision(repo))
-        except Exception as e:  # noqa: BLE001 - offline leaves the check intact
+        except Exception as e:  # noqa: BLE001 - one unreachable repo does not sink the pass
             if log is not None:
                 log.debug("Model revision check %s: %s", repo, e)
             continue
+        resolved += 1
         marker = read_marker(folder) if has_folder else None
         if marker is not None and marker["repo"] != repo:
             # A different repo id means an old marker: re-baseline, offer
@@ -260,9 +286,21 @@ def check_catalog(cfg: dict[str, Any], *, models_dir: str, data_dir: str,
         if remote == current or state["declined"].get(model) == remote:
             continue
         offers.append(UpdateOffer(model=model, repo=repo, revision=remote))
-    state["last_check"] = stamp
-    save_state(path, state)
-    return offers
+    if asked and not resolved:
+        # An offline pass learned nothing: no last_check, so the next
+        # background pass is not deferred by it (card-354 F50).
+        raise ModelCheckError(
+            "no installed model revision resolved this pass")
+    with _STATE_LOCK:
+        # Re-read before writing: a "Not now" click landed its own save
+        # while this pass was on the network (card-354 F54).
+        merged = load_state(path)
+        merged["last_check"] = stamp
+        for model, revision in state["baseline"].items():
+            merged["baseline"].setdefault(model, revision)
+        save_state(path, merged)
+    return [offer for offer in offers
+            if merged["declined"].get(offer.model) != offer.revision]
 
 
 # -- the transactional replacement ----------------------------------------
@@ -374,12 +412,24 @@ class ModelUpdateTransaction:
             self._drop(self.backup)
 
     def rollback(self) -> None:
-        """Remove the new folder and put the previous one back."""
-        if self.swapped and os.path.isdir(self.target):
-            self._drop(self.target)
-        if self.backup and os.path.exists(self.backup):
-            os.replace(self.backup, self.target)
-            self.backup = ""
+        """Remove the new folder and put the previous one back.
+
+        Best effort: when the new folder refuses to go (an open file on
+        Windows) the restore cannot replace it, and that error is logged,
+        never raised on - the caller's failure handling must run to the
+        end, and the weights stay readable in the backup folder
+        (card-354 F57).
+        """
+        try:
+            if self.swapped and os.path.isdir(self.target):
+                self._drop(self.target)
+            if self.backup and os.path.exists(self.backup):
+                os.replace(self.backup, self.target)
+                self.backup = ""
+        except OSError as e:
+            if self.log is not None:
+                self.log.warning("Model %s rollback incomplete: %s",
+                                 self.model, e)
         if self.temp:
             self._drop(self.temp)
             self.temp = ""
@@ -435,9 +485,10 @@ class ModelUpdateActions(ServiceHost):
             return
         import config
         path = state_path(config.DATA_DIR)
-        state = load_state(path)
-        state["declined"][name] = revision
-        save_state(path, state)
+        with _STATE_LOCK:
+            state = load_state(path)
+            state["declined"][name] = revision
+            save_state(path, state)
         pending.pop(name, None)
         self.pending_model_update = pending
         if not pending:
@@ -515,7 +566,11 @@ class ModelUpdateActions(ServiceHost):
         except Exception as e:  # noqa: BLE001 - the worker must report, not crash
             self.log.warning("Model %s update failed: %s", model, e)
             if not committed:
-                tx.rollback()
+                try:
+                    tx.rollback()
+                except Exception as rollback_error:  # noqa: BLE001 - the failure report must run
+                    self.log.error("Model %s rollback raised: %s",
+                                   model, rollback_error)
             if load_attempted:
                 self.cfg["model"] = old_name
                 if self.asr is not None:
@@ -536,14 +591,15 @@ class ModelUpdateActions(ServiceHost):
             return
         import config
         path = state_path(config.DATA_DIR)
-        state = load_state(path)
-        fresh = [offer for offer in offers
-                 if state["notified"].get(offer.model) != offer.revision]
-        if not fresh:
-            return
-        for offer in fresh:
-            state["notified"][offer.model] = offer.revision
-        save_state(path, state)
+        with _STATE_LOCK:
+            state = load_state(path)
+            fresh = [offer for offer in offers
+                     if state["notified"].get(offer.model) != offer.revision]
+            if not fresh:
+                return
+            for offer in fresh:
+                state["notified"][offer.model] = offer.revision
+            save_state(path, state)
         names = ", ".join(sorted({offer.model for offer in fresh}))
         self._model_update_notify("notify.model_update_found", model=names)
 

@@ -1,4 +1,5 @@
 """Installer logic with a substituted subprocess (no venv, pip or network)."""
+import json
 import os
 import shutil
 import subprocess
@@ -222,3 +223,116 @@ def test_run_logged_decodes_cyrillic_without_error_utf_paths():
                                 install.InstallLog(persist=False))
 
     assert result.stdout.strip() == cyrillic
+
+
+# ---------------------------------------------------------------------------
+# card-354 F52: config.json may name a CT2 model folder (or a repo id whose
+# snapshot sits in the shared Hugging Face cache). An unattended update runs
+# without --model and must keep that value: no dialog, no catalog default
+# download, no disk reservation for a model that is already on disk. Nothing
+# here touches the network: the heavy steps are recorders, the subprocess is
+# substituted.
+def _local_model_update_run(monkeypatch, tmp_path, configured_model):
+    """Run an unattended update over an install whose config names a model;
+    return (rc, target, step names that ran)."""
+    target = tmp_path / "vf"
+    target.mkdir()
+    (target / "config.json").write_text(
+        json.dumps({"model": configured_model, "language": "en"}),
+        encoding="utf-8")
+    (target / install.INSTALL_MARKER).write_text("{}", encoding="ascii")
+
+    seen = []
+
+    def record(name, result=None):
+        def _fake(*args, **kwargs):
+            seen.append(name)
+            return result
+
+        return _fake
+
+    def fake_run(args, **kwargs):
+        seen.append("subprocess")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(install, "choose_setup",
+                        record("choose_setup",
+                               {"model": "small", "language": "en"}))
+    monkeypatch.setattr(install, "default_model", record("default_model", "small"))
+    monkeypatch.setattr(install, "check_disk", record("check_disk", 1))
+    monkeypatch.setattr(install, "model_step", record("model_step"))
+    monkeypatch.setattr(install, "ask_console", record("ask_console", True))
+    monkeypatch.setattr(install.subprocess, "run", fake_run)
+    monkeypatch.setattr(install, "write_uninstall_entry", lambda *a, **k: True)
+    monkeypatch.setattr(sys, "argv", [
+        "install.py", "--target", str(target), "--no-run",
+        "--log", str(tmp_path / "install.log")])
+
+    return install.main(), target, seen
+
+
+@pytest.mark.windows
+def test_update_keeps_a_configured_ct2_folder(monkeypatch, tmp_path):
+    model_dir = tmp_path / "my-models" / "my-ct2"
+    model_dir.mkdir(parents=True)
+    (model_dir / "model.bin").write_bytes(b"weights")
+
+    rc, target, seen = _local_model_update_run(monkeypatch, tmp_path, str(model_dir))
+
+    assert rc == 0
+    for name in ("choose_setup", "default_model", "check_disk", "model_step"):
+        assert name not in seen, f"{name} ran for a model already on disk"
+    marker = json.loads((target / install.INSTALL_MARKER).read_text(encoding="utf-8"))
+    assert marker["model"] == str(model_dir)
+    assert marker["complete"] is True
+    config = json.loads((target / "config.json").read_text(encoding="utf-8"))
+    assert config["model"] == str(model_dir)
+
+
+@pytest.mark.windows
+def test_update_keeps_a_repo_id_cached_by_hugging_face(monkeypatch, tmp_path):
+    cache = tmp_path / "hf-cache"
+    snapshot = cache / "models--someone--my-repo" / "snapshots" / "rev1"
+    snapshot.mkdir(parents=True)
+    (snapshot / "model.bin").write_bytes(b"weights")
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+
+    rc, target, seen = _local_model_update_run(monkeypatch, tmp_path,
+                                               "someone/my-repo")
+
+    assert rc == 0
+    for name in ("choose_setup", "default_model", "check_disk", "model_step"):
+        assert name not in seen, f"{name} ran for a cached repo id"
+    marker = json.loads((target / install.INSTALL_MARKER).read_text(encoding="utf-8"))
+    assert marker["model"] == "someone/my-repo"
+
+
+@pytest.mark.windows
+def test_a_missing_model_folder_still_takes_the_normal_path(monkeypatch, tmp_path):
+    """A folder value whose model.bin is gone is not a local model: the
+    update must not silently keep a broken value out of the disk gate."""
+    gone = tmp_path / "my-models" / "gone-ct2"
+
+    rc, _target, seen = _local_model_update_run(monkeypatch, tmp_path, str(gone))
+
+    assert rc == 0
+    assert "choose_setup" in seen   # unattended: it falls back to the default
+    assert "check_disk" in seen
+    assert "model_step" in seen
+
+
+@pytest.mark.windows
+def test_dry_run_with_a_folder_config_plans_without_crashing(monkeypatch, tmp_path):
+    model_dir = tmp_path / "my-models" / "my-ct2"
+    model_dir.mkdir(parents=True)
+    (model_dir / "model.bin").write_bytes(b"weights")
+    target = tmp_path / "vf"
+    target.mkdir()
+    (target / "config.json").write_text(
+        json.dumps({"model": str(model_dir)}), encoding="utf-8")
+    (target / install.INSTALL_MARKER).write_text("{}", encoding="ascii")
+    monkeypatch.setattr(sys, "argv", [
+        "install.py", "--dry-run", "--target", str(target),
+        "--log", str(tmp_path / "install.log")])
+
+    assert install.main() == 0

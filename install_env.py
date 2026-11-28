@@ -11,6 +11,7 @@ from install_core import (
     APP_DIR,
     DEFAULT_MODEL,
     DEFAULT_MODEL_CPU,
+    DEFAULT_TARGET,
     FREE_SPACE_HEADROOM_GB,
     INSTALL_MARKER,
     MODEL_GB,
@@ -73,6 +74,46 @@ def windows_language():
 def default_model(device):
     """CPU machines get the small model; CUDA keeps the product default."""
     return DEFAULT_MODEL_CPU if device == "cpu" else DEFAULT_MODEL
+
+
+def hf_hub_cache_dir():
+    """The shared Hugging Face cache folder, as huggingface_hub picks it."""
+    raw = (os.environ.get("HF_HUB_CACHE") or "").strip()
+    if raw:
+        return os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+    raw = (os.environ.get("HF_HOME") or "").strip()
+    if raw:
+        base = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+        return os.path.join(base, "hub")
+    return os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub")
+
+
+def model_is_local(value):
+    """Whether a config model value names a model already on this machine.
+
+    Two shapes: a CT2 model folder with model.bin, or a repo id whose
+    snapshot in the shared Hugging Face cache has model.bin. The updater
+    passes no --model, so without this a person working from their own
+    model folder got the catalog default downloaded and disk-checked on
+    every update (card-354 F52). Catalog names are the caller's business.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return False
+    folder = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+    if os.path.isdir(folder) and os.path.isfile(os.path.join(folder, "model.bin")):
+        return True
+    repo = raw.replace("\\", "/").strip("/")
+    if "/" not in repo or ":" in repo:
+        return False
+    snapshots = os.path.join(hf_hub_cache_dir(),
+                             "models--" + repo.replace("/", "--"), "snapshots")
+    try:
+        names = os.listdir(snapshots)
+    except OSError:
+        return False
+    return any(os.path.isfile(os.path.join(snapshots, name, "model.bin"))
+               for name in names)
 
 
 # Installer UI: ru on a Russian Windows, en everywhere else (fallback en).
@@ -143,6 +184,24 @@ def stdin_tty():
         return sys.stdin is not None and sys.stdin.isatty()
     except Exception:  # noqa: BLE001 - the probe falls back instead of failing the install
         return False
+
+
+def choose_target(ask=None, interactive=None):
+    """Where to install: a console question, the default when unattended."""
+    tty = stdin_tty() if interactive is None else interactive
+    if not tty:
+        return DEFAULT_TARGET
+    asker = input if ask is None else ask
+    question = (f"Папка установки"
+                f" [{DEFAULT_TARGET}]: ")
+    try:
+        answer = asker(question)
+    except EOFError:
+        return DEFAULT_TARGET
+    answer = (answer or "").strip().strip('"').strip("'")
+    if not answer:
+        return DEFAULT_TARGET
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(answer)))
 
 
 def choose_setup(log=None, device="cuda", language="en"):

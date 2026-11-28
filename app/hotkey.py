@@ -4,7 +4,29 @@ import queue
 import threading
 
 from keymap import combo_to_pynput, combo_tokens, normalize_key
+from onboarding import DEFAULT_HOTKEY, normalize_hotkey, validate_hotkey
 from pynput import keyboard
+
+
+def resolved_combo(combo: str, log: logging.Logger) -> str:
+    """The configured combo when pynput can take it, else the default.
+
+    A hand-edited config.json can carry an empty, doubled or foreign-letter
+    combination. GlobalHotKeys raises on those from inside start(), which
+    stops the app before the worker even runs (the settings path already
+    wraps start() in a try, but the first start does not), and a hold
+    tracker with an empty key set simply never fires. So the combination is
+    checked with the same rule the settings window uses before anything is
+    launched: an unusable one rolls back to the default with a log line
+    instead of an exception. The rollback is normalized too, because the
+    parser rejects a repeated key that validate would still accept.
+    """
+    ok, _code, _warn = validate_hotkey(combo)
+    if ok:
+        return normalize_hotkey(combo)
+    log.warning("Hotkey %r is unusable: using %s instead",
+                combo or "", DEFAULT_HOTKEY)
+    return normalize_hotkey(DEFAULT_HOTKEY)
 
 
 def key_token(key: object) -> str:
@@ -155,6 +177,7 @@ class _CallbackWorker:
 
 class Hotkey:
     def __init__(self, combo: str, callback, log: logging.Logger):
+        self._raw = combo
         self._combo = combo_to_pynput(combo)
         self._callback = callback
         self._log = log
@@ -162,6 +185,10 @@ class Hotkey:
         self._worker = _CallbackWorker("hotkey-worker", log)
 
     def start(self):
+        # Check the combination before the worker and the listener launch:
+        # pynput raises on one it cannot parse, and a leaked worker with no
+        # listener is worse than a logged rollback to the default.
+        self._combo = combo_to_pynput(resolved_combo(self._raw, self._log))
         self._worker.start()
         self._listener = keyboard.GlobalHotKeys({self._combo: self._on})
         self._listener.daemon = True
@@ -188,6 +215,7 @@ class HoldHotkey:
     """Hold-to-talk listener: combo down -> on_press, combo up -> on_release."""
 
     def __init__(self, combo: str, on_press, on_release, log: logging.Logger):
+        self._raw = combo
         self._combo = combo
         self._tracker = ComboTracker(combo)
         self._on_press = on_press
@@ -197,7 +225,12 @@ class HoldHotkey:
         self._worker = _CallbackWorker("hold-hotkey-worker", log)
 
     def start(self):
-        self._tracker.reset()
+        # An unusable combo would leave the tracker with no keys, so the hold
+        # would never fire: the same check the toggle path runs, before the
+        # worker starts. A fresh tracker from the safe combination also forgets
+        # any key still held from a previous start, as reset() did.
+        self._combo = resolved_combo(self._raw, self._log)
+        self._tracker = ComboTracker(self._combo)
         self._worker.start()
         self._listener = keyboard.Listener(on_press=self._down,
                                            on_release=self._up)

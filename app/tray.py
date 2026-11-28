@@ -101,13 +101,18 @@ class Tray:
                                   else service.tr("tray.pause")),
                     self._on_pause),
                 pystray.Menu.SEPARATOR,
+                # pystray shows a submenu only when the action is a Menu
+                # instance; the Menu wraps a factory, so the content follows
+                # the service every time the menu opens.
                 pystray.MenuItem(
                     lambda item: service.tr("tray.input_device"),
-                    self._devices_submenu),
+                    pystray.Menu(self._devices_submenu)),
                 pystray.MenuItem(
-                    lambda item: service.tr("tray.model"), self._models_submenu),
+                    lambda item: service.tr("tray.model"),
+                    pystray.Menu(self._models_submenu)),
                 pystray.MenuItem(
-                    lambda item: service.tr("tray.lang"), self._lang_submenu),
+                    lambda item: service.tr("tray.lang"),
+                    pystray.Menu(self._lang_submenu)),
                 pystray.MenuItem(
                     lambda item: service.tr("tray.history"),
                     lambda *a: service.open_settings("history")),
@@ -130,12 +135,12 @@ class Tray:
         mark = "•  " if self.service.cfg.get("language") == code else ""
         return mark + LANG_NAMES.get(code, code)
 
-    def _lang_submenu(self, icon, item):
+    def _lang_submenu(self):
         return [pystray.MenuItem(
             self._lang_label(c), lambda *a, c=c: self.service.set_language(c))
             for c in LANG_QUICK]
 
-    def _devices_submenu(self, icon, item):
+    def _devices_submenu(self):
         items = []
         try:
             names = self.service.input_device_names()
@@ -149,7 +154,7 @@ class Tray:
         return items or [pystray.MenuItem(
             self.service.tr("tray.no_devices"), None, enabled=False)]
 
-    def _models_submenu(self, icon, item):
+    def _models_submenu(self):
         items = []
         for m in MODELS:
             mark = "•  " if self.service.current_model() == m else ""

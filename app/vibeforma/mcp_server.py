@@ -62,7 +62,9 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Transcribe one local audio or video file through the running "
             "VibeForma service and return the text. Long files are queued "
-            "and polled until the job finishes."
+            "and polled until the job finishes. The job writes no file: a "
+            "second run over the same source cannot fail on an existing "
+            "output."
         ),
         "inputSchema": {
             "type": "object",
@@ -78,7 +80,10 @@ TOOLS: list[dict[str, Any]] = [
                 "format": {
                     "type": "string",
                     "enum": list(FILE_FORMATS),
-                    "description": "Output format; txt by default.",
+                    "description": (
+                        "Format the returned text is rendered in; txt by "
+                        "default. The job writes no file next to the source."
+                    ),
                 },
                 "prompt": {
                     "type": "string",
@@ -280,11 +285,17 @@ def tool_transcribe(service: Service, path: str, language: str = "",
                     prompt: str = "",
                     word_timestamps: bool = False,
                     clip_timestamps: str = "") -> dict[str, Any]:
-    """Queue a file, wait for the job and return its rendered text."""
+    """Queue a file, wait for the job and return its rendered text.
+
+    No output format is requested: a sidecar would land next to the source
+    and collide with an existing file only after the whole transcription
+    (the local API never reads force or out), while /jobs/<id>/result renders
+    the text from the job segments without writing anything.
+    """
     if fmt not in FILE_FORMATS:
         raise ServiceError("format must be txt, json, srt or vtt")
     request: dict[str, Any] = {"path": path, "language": language,
-                               "formats": [fmt]}
+                               "formats": []}
     if prompt:
         request["prompt"] = prompt
     if word_timestamps:
