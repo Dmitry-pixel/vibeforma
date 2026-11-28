@@ -32,7 +32,7 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.11** closes the first audit wave: a cancelled take no longer leaks into the next one, the local API token never goes through a proxy, private mode hides the draft, settings open with the panel off, and the journal logs no dictated text on a repetition flag. See [What's new](#whats-new-in-0511).
+> **VibeForma 0.5.12** closes the second audit wave: the local file API streams uploads and answers every error path, a take is stopped once, a chunk rejected during stop still reaches the words, insertion cannot land in a foreign window, a failed model check no longer says "up to date", a hand-edited config cannot crash the app, and the dictionary, text rules, updates, installer, tray and MCP tool each keep their promise. See [What's new](#whats-new-in-0512).
 
 ## What is VibeForma
 
@@ -57,6 +57,17 @@ The same engine also transcribes audio and video files, including whole folders,
 | Integrations | CLI, MCP server for AI agents, local HTTP API on `127.0.0.1`, OpenAI-compatible endpoint, job API, stdin hook |
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
+
+## What's new in 0.5.12
+
+- **File uploads are streamed, and every error path answers.** The local API no longer reads a whole multipart body into memory: it reaches a temp file in 64 KB reads with the declared limit checked first, the job's copy lives inside the same error boundary as the rest of the request, a cancelled job's copy is removed with the cancel, `DELETE /jobs/` without an id answers 404, a JSON body that is not an object answers 400, a non-ASCII token answers 401 instead of raising, and the rate gate and idle state are claimed in one step before the body is read.
+- **One take, one stop, and the mic test always ends.** The recorder slot is claimed atomically before the device opens, a second stop during an ongoing stop is a no-op, and every exit from a mic test — cancel, error, system take — clears its flag, so the next phrase is not eaten.
+- **A chunk rejected during stop() still reaches the words.** A continuous take hands a piece to the final pass; when a slow receiver rejected it after `stop()` had drained, the speech was lost from both the text and the history. `stop()` now waits out an in-flight handoff (4 s, joins included) before finalizing, and a receiver that outlives the wait is reported as a lost chunk.
+- **Insertion cannot land in a foreign window.** A selection read is skipped when the modifiers are still held, the foreground window is compared again right before the keystroke, a clipboard holding files or images is never restored with an empty text write, and a paste under a held combo reports `RESULT_COPIED`.
+- **A failed model check no longer says "up to date", and the installer keeps a local model.** An offline pass leaves the previous offer alone; "Not now" clicked during a pass is not overwritten; a rollback that cannot remove an open folder keeps the weights and reports the error; an update keeps a configured CT2 folder or a cached Hugging Face model without downloading the catalog default; and the install timeout kills the whole process tree, with the install marker deciding the outcome.
+- **A hand-edited config cannot crash the app.** Config saves are serialized and use a unique temp name, a locale that is not an object of strings falls back to English, take limits written as strings are coerced, an unusable hotkey rolls back to the default with a log line, a hook command with an unbalanced quote returns False with a status line, the pipe returns exactly one line per read, and a live idle service keeps its status file fresh.
+- **The dictionary and the text rules keep what the person confirmed.** The corrections store evicts its oldest pair instead of dropping the new one, a confirmed pair replaces the old entry, a profile term without a replacement inherits the global one, dictionary matches are NFC-normalized and attributed by the matcher, snippets over the limits are refused instead of cut, a dot inside a two-letter abbreviation ("i.e.", "e.g.") no longer starts a sentence, and the last list item keeps its mark.
+- **Tray submenus open, and the MCP transcribe tool writes no file.** The three tray items now carry a `Menu`, so pystray draws the submenus; the MCP tool takes its text from the job result, so a second run over the same source cannot fail on an existing sidecar.
 
 ## What's new in 0.5.11
 

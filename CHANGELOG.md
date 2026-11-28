@@ -1,3 +1,72 @@
+## 0.5.12 — 2026-11-28
+
+### Fixed
+- **File uploads are streamed, and every error path answers.** The local
+  API read a whole multipart body into memory before looking at it, and a
+  failure while creating the job's copy could escape as a dead connection.
+  The body now reaches a temp file in 64 KB reads with the declared limit
+  checked first, the copy lives inside the same error boundary as the rest
+  of the request (a full disk or an unusable suffix answers JSON), the
+  temp file of a cancelled job is removed with the cancel, `DELETE /jobs/`
+  without an id answers 404 before indexing, a JSON body that is not an
+  object answers 400, a non-ASCII token answers 401 instead of raising, and
+  the rate gate and the idle state are claimed in one step before the body
+  is read — a second request gets 409, never a half-entered state.
+- **One take, one stop, and the mic test always ends.** A second trigger
+  could overwrite the recorder reference while the first was still opening
+  its device; a second stop could set idle while the first was processing;
+  and a mic test cancelled or failed outside the recognition worker kept
+  its flag set, so the next phrase was eaten. The recorder slot is claimed
+  atomically before the device opens, a second stop is a no-op, and every
+  exit from a mic test — cancel, error, system take — ends it.
+- **A chunk rejected during stop() still reaches the words.** A continuous
+  take hands a piece to the final pass and takes it out of the live buffer;
+  when a slow receiver rejected it after `stop()` had already drained, the
+  speech disappeared from both the text and the history. `stop()` now waits
+  out an in-flight handoff (4 s, joins included) before it finalizes, so a
+  rejected piece is back in the buffer it drains; a receiver that outlives
+  the wait is reported as a lost chunk, never as kept.
+- **Insertion cannot land in a foreign window.** When the modifiers were
+  still held after the wait, the selection read now skips instead of
+  sending a shortcut that copies nothing; the foreground window is compared
+  again right before the keystroke; a clipboard holding files or images is
+  never "restored" with an empty text write; and a paste sent under a held
+  combo reports `RESULT_COPIED`, not a paste that did not happen.
+- **A failed model check no longer says "up to date".** An offline pass
+  left the previous state and offer alone and wrote no `last_check`; a
+  "Not now" clicked during a pass cannot be overwritten, and a rollback
+  that cannot remove an open folder keeps the weights in the backup,
+  reports the error, and never leaves the tab stuck.
+- **A hand-edited config cannot crash the app.** Config saves are
+  serialized and write to a unique temp name; a locale file that is not an
+  object of strings falls back to English; the pipe returns exactly one
+  line per read; a numeric take limit written as a string is coerced; an
+  unusable hotkey rolls back to the default with a log line instead of
+  raising on boot; a hook command with an unbalanced quote returns False
+  with a status line; and a live idle service keeps its status file fresh,
+  so `--status` answers after minutes of silence.
+- **The dictionary and the text rules keep what the person confirmed.**
+  The corrections store evicts its oldest pair instead of silently
+  dropping the new one, a confirmed pair replaces the old entry for the
+  same word, a profile term without a replacement inherits the global one,
+  dictionary matches are NFC-normalized and attributed by the matcher
+  itself, snippets longer than the limits are refused instead of cut, a
+  dot inside a two-letter abbreviation ("i.e.", "e.g.") no longer starts a
+  sentence, and the last item of a list keeps its question or exclamation
+  mark.
+- **Updates and the installer respect a local model.** A manual update
+  check always leaves "checking" even when the failure is not an OSError;
+  the install timeout kills the whole process tree and the install marker,
+  not the timeout, decides the outcome; and an update keeps a configured
+  CT2 folder or a cached Hugging Face model without downloading the
+  catalog default or reserving its disk space.
+- **Tray submenus open, and the MCP transcribe tool writes no file.** The
+  three tray items were bound to bare methods, so pystray never drew a
+  submenu; each now carries a `Menu` built from a factory. The MCP
+  transcribe tool no longer asks for an output file — the text comes from
+  the job result, so a second run over the same source cannot fail on an
+  existing sidecar.
+
 ## 0.5.11 — 2026-11-28
 
 ### Fixed
