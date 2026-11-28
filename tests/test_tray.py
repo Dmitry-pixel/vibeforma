@@ -122,6 +122,45 @@ if pystray is None or sys.platform != "win32":
     pystray = _fake_pystray()
     sys.modules["pystray"] = pystray
 
+try:
+    import PIL  # noqa: F401
+except ImportError:
+    # Pillow draws the tray image; the CI dev environment has no Pillow and
+    # the menu contract never touches a pixel. A minimal stand-in keeps the
+    # module importable there, like the pystray one above.
+    pil = types.ModuleType("PIL")
+    pil_image = types.ModuleType("PIL.Image")
+    pil_draw = types.ModuleType("PIL.ImageDraw")
+
+    class _BlankImage:
+        def paste(self, *args, **kwargs):
+            return None
+
+        def resize(self, *args, **kwargs):
+            return self
+
+    def _new(*args, **kwargs):
+        return _BlankImage()
+
+    def _open(*args, **kwargs):
+        raise OSError("no image file in the stand-in")
+
+    class _BlankDraw:
+        """Any drawing call is a no-op: the tests read the menu, not pixels."""
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    pil_image.new = _new
+    pil_image.open = _open
+    pil_image.Image = _BlankImage
+    pil_draw.Draw = lambda *args, **kwargs: _BlankDraw()
+    pil.Image = pil_image
+    pil.ImageDraw = pil_draw
+    sys.modules["PIL"] = pil
+    sys.modules["PIL.Image"] = pil_image
+    sys.modules["PIL.ImageDraw"] = pil_draw
+
 tray = importlib.import_module("tray")
 
 SUBMENU_KEYS = ("tray.input_device", "tray.model", "tray.lang")
