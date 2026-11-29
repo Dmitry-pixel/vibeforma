@@ -30,10 +30,10 @@ def test_gigaam_line_names_both_models_and_the_place():
         assert "GigaAM" in line
         assert "v4_rnnt" in line and "v4_ctc" in line
     assert "Settings" in en and "Model & language" in en
-    assert "настройк" in ru and "Модель и язык" in ru
+    assert "\u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a" in ru and "\u041c\u043e\u0434\u0435\u043b\u044c \u0438 \u044f\u0437\u044b\u043a" in ru
     # The line tells where the choice lives, not that weights came with it.
     assert "download on the first enable" in en
-    assert "при первом включении" in ru
+    assert "\u043f\u0440\u0438 \u043f\u0435\u0440\u0432\u043e\u043c \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0438" in ru
 
 
 def test_console_fallback_prints_the_gigaam_line(monkeypatch):
