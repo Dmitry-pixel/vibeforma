@@ -62,17 +62,18 @@ def test_main_exit_codes(tmp_path, capsys):
         # --update records the baseline and the next run exits 0.
         assert cr.main(["--baseline", str(baseline), "--update"]) == 1
         assert cr.main(["--baseline", str(baseline)]) == 0
+        recorded = json.loads(baseline.read_text(encoding="utf-8"))
+        assert set(recorded) == set(model_catalog.MODELS)
+        assert all(recorded.values()), recorded
+        # A second --update over the recorded baseline reports no change and
+        # records it again, so it exits 0; the stub stays on: no network.
+        assert cr.main(["--baseline", str(baseline), "--update"]) == 0
+        assert cr.main(["--baseline", str(baseline)]) == 0
+        recorded = json.loads(baseline.read_text(encoding="utf-8"))
+        assert set(recorded) == set(model_catalog.MODELS)
+        assert all(recorded.values()), recorded
     finally:
         cr.fetch = original
-    recorded = json.loads(baseline.read_text(encoding="utf-8"))
-    assert set(recorded) == set(model_catalog.MODELS)
-    assert all(recorded.values()), recorded
-    # --update records the baseline and the next run exits 0.
-    assert cr.main(["--baseline", str(baseline), "--update"]) == 1
-    assert cr.main(["--baseline", str(baseline)]) == 0
-    recorded = json.loads(baseline.read_text(encoding="utf-8"))
-    assert set(recorded) == set(model_catalog.MODELS)
-    assert all(recorded.values()), recorded
 
 
 def test_offline_check_exits_2_and_never_updates_the_baseline(tmp_path, capsys):
