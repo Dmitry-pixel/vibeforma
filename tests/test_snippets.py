@@ -126,6 +126,23 @@ def test_validate_reports_a_dictionary_collision():
         ("error", "dictionary")]
 
 
+def test_validate_ignores_a_dictionary_hint_without_replacement():
+    # F20: an entry with an empty "to" only biases the model; replace_pairs
+    # skips it, so it never consumes the trigger and is not a conflict
+    issues = snippets.validate(
+        [{"trigger": "vibeforma", "text": "the product"}],
+        [{"from": "VibeForma", "to": ""}])
+    assert issues == []
+
+
+def test_validate_reads_dictionary_entries_in_tuple_form():
+    issues = snippets.validate(
+        [{"trigger": "vibeforma", "text": "the product"}],
+        [("VibeForma", "Vibe Forma"), ("hint", "")])
+    assert [(issue["level"], issue["code"]) for issue in issues] == [
+        ("error", "dictionary")]
+
+
 def test_validate_warns_about_a_one_word_common_trigger():
     issues = snippets.validate([{"trigger": "the", "text": "article"}])
     assert [(issue["level"], issue["code"]) for issue in issues] == [
@@ -162,6 +179,17 @@ def test_json_rejects_malformed_payloads():
             snippets.from_json(raw)
 
 
+def test_parse_json_keeps_the_file_list_before_dedup():
+    # F21: the importer counts the file's own pairs before normalize drops
+    # duplicates and invalid items
+    raw = snippets.parse_json('[["a b", "c"], ["A B", "d"], "junk"]')
+    assert len(raw) == 3
+    assert snippets.from_json('[["a b", "c"], ["A B", "d"], "junk"]') == [
+        {"trigger": "a b", "text": "c"}]
+    with pytest.raises(ValueError):
+        snippets.parse_json("not json")
+
+
 def test_json_of_an_empty_list_is_readable():
     assert json.loads(snippets.to_json([])) == []
 
@@ -178,7 +206,8 @@ def test_locale_entries_for_the_tab():
             "snippets.import", "snippets.export", "snippets.preview",
             "snippets.preview_result", "snippets.preview_same",
             "snippets.preview_none", "snippets.issue_duplicate",
-            "snippets.issue_dictionary", "snippets.issue_frequent"}
+            "snippets.issue_dictionary", "snippets.issue_frequent",
+            "snippets.imported_partial", "snippets.write_failed"}
     for lang in LANGS:
         with open(LOCALES / f"{lang}.json", encoding="utf-8") as handle:
             strings = json.load(handle)
@@ -204,6 +233,119 @@ def test_snippets_ui_builds_the_tab_and_preview():
     for name in ("build_snippets_tab", "def _preview", "def _import",
                  "def _export", "def _refresh"):
         assert name in source
+
+
+STRINGS_EN = json.loads((LOCALES / "en.json").read_text(encoding="utf-8"))
+
+
+class DialogTab:
+    """Enough of SnippetsTab to run _import/_export without building Tk."""
+
+    def __init__(self, entries, dictionary=None):
+        self.win = None
+        self.cfg = {"dictionary": dictionary or []}
+        self.entries = snippets.normalize(entries)
+        self.statuses = []
+
+    def tr(self, key, **kw):
+        return STRINGS_EN[key].format(**kw)
+
+    def _say(self, message, fg=None):
+        self.statuses.append(message)
+
+    def _set_entries(self, items):
+        self.entries = snippets.normalize(items)
+
+
+def test_import_reports_pairs_actually_added(tmp_path, monkeypatch):
+    # F21: the status counts what the list gained, not what the file parsed,
+    # and names the pairs dedup dropped
+    import snippets_ui
+
+    tab = DialogTab([{"trigger": "sig", "text": "Global"}])
+    path = tmp_path / "pairs.json"
+    path.write_text(snippets.to_json([
+        {"trigger": "SIG", "text": "Imported"},
+        {"trigger": "addr", "text": "A street"}]), encoding="utf-8")
+    monkeypatch.setattr(snippets_ui.filedialog, "askopenfilename",
+                        lambda **_kw: str(path))
+
+    snippets_ui.SnippetsTab._import(tab)
+
+    assert tab.entries == [{"trigger": "sig", "text": "Global"},
+                           {"trigger": "addr", "text": "A street"}]
+    assert tab.statuses == [
+        STRINGS_EN["snippets.imported_partial"].format(n=1, lost=1)]
+
+
+def test_reimporting_the_same_file_adds_nothing(tmp_path, monkeypatch):
+    import snippets_ui
+
+    entries = [{"trigger": "a b", "text": "c"}]
+    tab = DialogTab(entries)
+    path = tmp_path / "pairs.json"
+    path.write_text(snippets.to_json(entries), encoding="utf-8")
+    monkeypatch.setattr(snippets_ui.filedialog, "askopenfilename",
+                        lambda **_kw: str(path))
+
+    snippets_ui.SnippetsTab._import(tab)
+
+    assert tab.entries == entries
+    assert tab.statuses == [
+        STRINGS_EN["snippets.imported_partial"].format(n=0, lost=1)]
+
+
+def test_import_failure_keeps_the_read_error_message(tmp_path, monkeypatch):
+    import snippets_ui
+
+    tab = DialogTab([{"trigger": "a b", "text": "c"}])
+    path = tmp_path / "broken.json"
+    path.write_text("not json", encoding="utf-8")
+    monkeypatch.setattr(snippets_ui.filedialog, "askopenfilename",
+                        lambda **_kw: str(path))
+
+    snippets_ui.SnippetsTab._import(tab)
+
+    assert tab.statuses == [STRINGS_EN["snippets.bad_file"]]
+
+
+def test_export_write_failure_keeps_the_old_file(tmp_path, monkeypatch):
+    # F22: a failed export says "write", not "read", and the previous
+    # export stays whole because the new one went through a temp file
+    import snippets_ui
+
+    tab = DialogTab([{"trigger": "a b", "text": "c"}])
+    path = tmp_path / "out.json"
+    path.write_text("PREVIOUS EXPORT", encoding="utf-8")
+    monkeypatch.setattr(snippets_ui.filedialog, "asksaveasfilename",
+                        lambda **_kw: str(path))
+
+    def _fail(_src, _dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(snippets_ui.os, "replace", _fail)
+    snippets_ui.SnippetsTab._export(tab)
+
+    assert path.read_text(encoding="utf-8") == "PREVIOUS EXPORT"
+    assert not list(tmp_path.glob("*.tmp"))
+    assert tab.statuses == [STRINGS_EN["snippets.write_failed"]]
+
+
+def test_export_success_writes_the_file(tmp_path, monkeypatch):
+    import snippets_ui
+
+    tab = DialogTab([{"trigger": "a b", "text": "c"}])
+    path = tmp_path / "out.json"
+    monkeypatch.setattr(snippets_ui.filedialog, "asksaveasfilename",
+                        lambda **_kw: str(path))
+
+    snippets_ui.SnippetsTab._export(tab)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == [
+        {"trigger": "a b", "text": "c"}]
+    assert not list(tmp_path.glob("*.tmp"))
+    assert tab.statuses == [
+        STRINGS_EN["snippets.exported"].format(path="out.json")]
 
 
 # -- the pipeline ----------------------------------------------------------

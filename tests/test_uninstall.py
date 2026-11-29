@@ -1,7 +1,10 @@
 """Uninstaller: the installed inventory, --keep-data, and removal safety."""
+import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -14,11 +17,12 @@ from install_env import target_state
 INSTALL_FILES = (
     "main.py", "config.json", "run.cmd", "uninstall.cmd", "uninstall.py",
     "mcp.cmd", "requirements.txt", "requirements-cuda.txt",
-    "requirements.in", "requirements-cuda.in", "test_ru.wav",
+    "requirements.in", "requirements-cuda.in",
+    "requirements-gigaam.txt", "requirements-gigaam.in", "test_ru.wav",
     ".vibeforma-install.json", "service.lock", "status.json",
     "location.json", "history.jsonl", "stats.json", "corrections.json",
 )
-INSTALL_DIRS = ("assets", "locales", "vibeforma", "models", "logs",
+INSTALL_DIRS = ("assets", "gigaam", "locales", "vibeforma", "models", "logs",
                 "history_audio", ".venv", "__pycache__")
 # Read once: the windows fixture patches sys.platform for main(), and a
 # junction can only be created on the real Windows.
@@ -67,8 +71,21 @@ def test_removal_plan_covers_every_installed_entry(tmp_path):
     names = {Path(item).name
              for item in uninstall.removal_plan(str(target), keep_data=False)}
 
-    assert set(INSTALL_FILES) <= names
+    assert set(INSTALL_FILES) - set(uninstall.SELF_FILES) <= names
     assert set(INSTALL_DIRS) <= names
+
+
+def test_removal_plan_defers_the_uninstaller_files(tmp_path):
+    target = service_target(tmp_path)
+
+    names = {Path(item).name
+             for item in uninstall.removal_plan(str(target), keep_data=False)}
+
+    # F71: the batch stays while cmd.exe reads it (its removal is
+    # handed to a detached cleanup after the pause), the script stays until
+    # the whole pass succeeded, so a failed run is repeatable.
+    assert not {"uninstall.cmd", "uninstall.py"} & names
+    assert set(uninstall.SELF_FILES) == {"uninstall.cmd", "uninstall.py"}
 
 
 def test_removal_plan_covers_every_app_module(tmp_path):
@@ -82,8 +99,23 @@ def test_removal_plan_covers_every_app_module(tmp_path):
     names = {Path(item).name
              for item in uninstall.removal_plan(str(target), keep_data=False)}
 
-    assert set(modules) <= names
-    assert "uninstall.py" in names
+    assert set(modules) - {"uninstall.py"} <= names
+    assert "uninstall.py" not in names
+
+
+def test_the_vendored_gigaam_package_and_its_lock_are_removed(tmp_path):
+    # card-398: app/gigaam/ and both lock files are part of the product, so
+    # an uninstall that keeps the user's data still takes them away.
+    assert {"requirements-gigaam.txt", "requirements-gigaam.in"} <= set(
+        uninstall.SERVICE_FILES)
+    assert "gigaam" in uninstall.SERVICE_DIRS
+    target = service_target(tmp_path)
+
+    names = {Path(item).name for item in
+             uninstall.removal_plan(str(target), keep_data=True)}
+
+    assert {"gigaam", "requirements-gigaam.txt",
+            "requirements-gigaam.in"} <= names
 
 
 def test_removal_plan_keeps_user_data_by_default(tmp_path):
@@ -146,6 +178,8 @@ def test_keep_data_keeps_models_and_config(windows, capsys, tmp_path):
     assert not (target / "status.json").exists()
     assert not (target / "location.json").exists()
     assert not (target / "service.lock").exists()
+    assert not (target / "uninstall.cmd").exists()
+    assert not (target / "uninstall.py").exists()
     assert "Kept your data" in capsys.readouterr().out
 
 
@@ -322,9 +356,10 @@ SPECIAL_TARGET = 'C:\\Vibe `a$b"[c]d'
 def test_ps_escape_special_target_generates_escaped_literal(monkeypatch, tmp_path):
     body = _link_body(monkeypatch, tmp_path, SPECIAL_TARGET)
 
-    # exact fragment: brackets wrapped for -like, backtick/$/quote escaped
-    # for the string, backslashes still doubled, marker untouched
-    assert '-like "*C:\\\\Vibe ``a`$b`"[[]c[]]d*"' in body
+    # exact fragment: brackets wrapped for -like, the backtick doubled
+    # for the pattern engine and again for the string, backtick/$/quote
+    # escaped for the string, backslashes single as -like matches them
+    assert '-like "*C:\\Vibe ````a`$b`"[[]c[]]d*"' in body
     assert "SHORTCUTS_REMOVED" in body
 
 
@@ -337,16 +372,308 @@ def test_ps_escape_special_target_keeps_one_string_literal(monkeypatch, tmp_path
     assert "`" not in stripped
     assert "$" not in stripped
     assert '"' not in stripped
-    # the path stays one literal and its backslashes stay doubled
-    assert operand.startswith("*C:\\\\Vibe")
+    # the path stays one literal and its backslashes stay single
+    assert operand.startswith("*C:\\Vibe")
 
 
-def test_ps_escape_plain_target_body_is_the_previous_body(monkeypatch, tmp_path):
+def test_ps_escape_plain_target_body_is_the_single_slash_body(monkeypatch, tmp_path):
     plain = r"C:\Users\me\VibeForma"
 
     body = _link_body(monkeypatch, tmp_path, plain)
 
     expected = (uninstall.REMOVE_LINKS_PS
                 .replace("__LNK__", uninstall.SERVICE_LNK)
-                .replace("__TARGET__", plain.replace("\\", "\\\\")))
+                .replace("__TARGET__", plain))
     assert body == expected
+    assert "\\\\" not in _like_operand(body)
+
+
+def _powershell_like(operand, probed, tmp_path):
+    """Judge the generated operand against a literal path in real PowerShell."""
+    if not REAL_WINDOWS or shutil.which("powershell") is None:
+        pytest.skip("PowerShell -like verification needs Windows and powershell")
+    script = tmp_path / "check_like.ps1"
+    script.write_text("$p = @'\n" + probed + "\n'@\n"
+                      "if ($p -like \"" + operand + "\") { 'MATCH' } "
+                      "else { 'NOMATCH' }\n", encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - fixed argv, temp file only
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",  # noqa: S607
+         "-File", str(script)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_like_operand_matches_the_installed_path_in_powershell(monkeypatch, tmp_path):
+    # F70: the shortcut's real TargetPath must match the generated pattern
+    plain = r"C:\Users\me\VibeForma"
+    operand = _like_operand(_link_body(monkeypatch, tmp_path, plain))
+
+    out = _powershell_like(operand,
+                           plain + r"\.venv\Scripts\pythonw.exe", tmp_path)
+
+    assert "MATCH" in out
+
+
+def test_like_operand_matches_a_special_path_in_powershell(monkeypatch, tmp_path):
+    operand = _like_operand(_link_body(monkeypatch, tmp_path, SPECIAL_TARGET))
+
+    out = _powershell_like(operand, SPECIAL_TARGET + r"\main.py", tmp_path)
+
+    assert "MATCH" in out
+
+
+
+# --- F71: the launcher batch must survive its own removal pass -----------
+
+BATCH_CMD = Path(__file__).resolve().parents[1] / "app" / "uninstall.cmd"
+
+
+def _batch_lines():
+    """The launcher batch text; reading it as ASCII also keeps it ASCII."""
+    return BATCH_CMD.read_text(encoding="ascii").splitlines()
+
+
+def test_batch_marks_its_run_so_the_script_leaves_the_batch_alone():
+    run_line = next(ln for ln in _batch_lines()
+                    if ln.startswith("%PY%") and "uninstall.py" in ln)
+
+    assert "--from-batch" in run_line
+
+
+def test_batch_hands_its_own_removal_past_the_pause():
+    lines = _batch_lines()
+    pause_at = next(i for i, ln in enumerate(lines) if ln.strip() == "pause")
+    cleaner_at = next(i for i, ln in enumerate(lines) if "%~f0" in ln)
+
+    # F71: nothing before the exit may delete the file cmd.exe is reading.
+    # The removal is a short detached PowerShell started after the pause and
+    # only on the success code; exit /b stays the last line of the batch.
+    assert cleaner_at > pause_at
+    cleaner = lines[cleaner_at]
+    assert cleaner.startswith('if "%RC%"=="0"')
+    assert "start" in cleaner and "powershell" in cleaner
+    earlier = [ln.strip() for ln in lines[:cleaner_at]
+               if not ln.strip().lower().startswith("rem")]
+    assert not [ln for ln in earlier
+                if ln.lower().startswith("del ") or "Remove-Item" in ln]
+    assert lines[-1].strip() == "exit /b %RC%"
+
+
+def test_from_batch_leaves_the_launcher_to_the_batch(windows, tmp_path):
+    target = service_target(tmp_path)
+
+    assert uninstall.main(["--target", str(target), "--remove-data",
+                           "--from-batch", "--yes"]) == 0
+
+    assert (target / "uninstall.cmd").is_file()
+    assert not (target / "uninstall.py").exists()
+    launcher = target / "uninstall.cmd"
+    launcher.unlink()
+    assert not list(target.iterdir())
+
+
+@pytest.mark.skipif(not REAL_WINDOWS,
+                    reason="Windows keeps an open file undeletable")
+def test_a_failed_pass_keeps_the_uninstaller_for_a_retry(windows, tmp_path):
+    target = service_target(tmp_path)
+    handle = (target / "models" / "payload.bin").open("ab")
+
+    try:
+        rc = uninstall.main(["--target", str(target), "--remove-data",
+                             "--yes"])
+    finally:
+        handle.close()
+
+    assert rc == 1
+    assert (target / "uninstall.cmd").is_file()
+    assert (target / "uninstall.py").is_file()
+
+
+def _usable_launcher():
+    """True when uninstall.cmd would find a Python it can run."""
+    for argv in (["py", "-3"], ["python"]):
+        try:
+            probe = subprocess.run(argv + ["-c", "import sys"],  # noqa: S603
+                                   capture_output=True, timeout=60)
+        except OSError:
+            continue
+        if probe.returncode == 0:
+            return True
+    return False
+
+
+def _wait_gone(path, timeout=15.0):
+    """True when the detached cleanup has removed the path by now."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and path.exists():
+        time.sleep(0.25)
+    return not path.exists()
+
+
+def _run_batch(folder, stub_exit):
+    shutil.copy(BATCH_CMD, folder / "uninstall.cmd")
+    (folder / "uninstall.py").write_text(
+        "import os, sys\n"
+        "print('STUB-RAN', sys.argv[1:])\n"
+        "os.remove(sys.argv[0])\n"
+        f"sys.exit({stub_exit})\n",
+        encoding="ascii")
+    return subprocess.run(  # noqa: S603 - fixed argv over temp folders
+        ["cmd", "/c", str(folder / "uninstall.cmd")],  # noqa: S607
+        input="\n", capture_output=True, text=True, timeout=120,
+        # the batch speaks through the console OEM code page
+        errors="replace", cwd=str(folder.parent))
+
+
+@pytest.mark.skipif(not REAL_WINDOWS, reason="the batch tail is a Windows feature")
+def test_batch_removes_itself_after_the_pause_on_success(tmp_path):
+    if not _usable_launcher():
+        pytest.skip("no Python the batch launcher can find")
+    folder = tmp_path / "ok"
+    folder.mkdir()
+
+    result = _run_batch(folder, 0)
+
+    assert "STUB-RAN ['--from-batch']" in result.stdout
+    assert result.returncode == 0
+    assert _wait_gone(folder / "uninstall.cmd")
+    assert _wait_gone(folder)
+
+
+@pytest.mark.skipif(not REAL_WINDOWS, reason="the batch tail is a Windows feature")
+def test_batch_keeps_itself_when_the_uninstaller_fails(tmp_path):
+    if not _usable_launcher():
+        pytest.skip("no Python the batch launcher can find")
+    folder = tmp_path / "fail"
+    folder.mkdir()
+
+    result = _run_batch(folder, 3)
+
+    assert result.returncode == 3
+    assert (folder / "uninstall.cmd").is_file()
+    time.sleep(4)  # a started cleanup would have fired by now
+    assert (folder / "uninstall.cmd").is_file()
+
+
+# --- F72: a live service blocks the removal before anything is touched ----
+
+
+def _dead_pid():
+    """A pid that was ours and is gone now."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_service_running_reads_the_lock_pid_and_the_status_heartbeat(tmp_path):
+    target = tmp_path / "VibeForma"
+    target.mkdir()
+    assert uninstall.service_running(str(target)) == 0
+
+    (target / "service.lock").write_text("not a pid", encoding="ascii")
+    assert uninstall.service_running(str(target)) == 0
+
+    (target / "service.lock").write_text(str(_dead_pid()), encoding="ascii")
+    assert uninstall.service_running(str(target)) == 0
+
+    (target / "service.lock").write_text(str(os.getpid()), encoding="ascii")
+    assert uninstall.service_running(str(target)) == os.getpid()
+
+    (target / "service.lock").unlink()
+    (target / "status.json").write_text(
+        json.dumps({"state": "idle", "pid": os.getpid()}), encoding="utf-8")
+    assert uninstall.service_running(str(target)) == os.getpid()
+
+    (target / "status.json").write_text("[1, 2]", encoding="utf-8")
+    assert uninstall.service_running(str(target)) == 0
+
+
+def test_a_live_service_blocks_removal_before_anything_is_touched(
+        windows, capsys, tmp_path, monkeypatch):
+    target = service_target(tmp_path)
+    (target / "service.lock").write_text(str(os.getpid()), encoding="ascii")
+    touched = []
+    monkeypatch.setattr(uninstall, "remove_shortcuts",
+                        lambda _target: touched.append("shortcuts") or True)
+    monkeypatch.setattr(uninstall, "remove_uninstall_entry",
+                        lambda: touched.append("entry") or True)
+
+    assert uninstall.main(["--target", str(target), "--remove-data",
+                           "--yes"]) == 1
+
+    assert touched == []
+    assert "running" in capsys.readouterr().out.lower()
+    for name in ("run.cmd", "uninstall.cmd", "uninstall.py", "main.py",
+                 ".vibeforma-install.json", "service.lock"):
+        assert (target / name).is_file()
+
+
+def test_a_stale_lock_does_not_block_removal(windows, tmp_path):
+    target = service_target(tmp_path)
+    (target / "service.lock").write_text(str(_dead_pid()), encoding="ascii")
+
+    assert uninstall.main(["--target", str(target), "--remove-data",
+                           "--yes"]) == 0
+
+    assert not target.exists()
+
+
+# --- F79: the protected folder itself is protected, not only below it -----
+
+
+def test_the_protected_folder_itself_is_protected(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "Program Files"))
+    (tmp_path / "Windows").mkdir()
+    (tmp_path / "Program Files").mkdir()
+
+    assert uninstall.protected_reason(
+        str(tmp_path / "Windows")) == "the Windows system folder"
+    assert uninstall.protected_reason(
+        str(tmp_path / "Windows" / "System32")) == "the Windows system folder"
+    assert uninstall.protected_reason(
+        str(tmp_path / "Program Files")) == "Program Files"
+
+
+def test_main_refuses_the_protected_folder_itself(windows, monkeypatch,
+                                                  capsys, tmp_path):
+    fake = tmp_path / "Windows"
+    fake.mkdir()
+    (fake / ".vibeforma-install.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("SystemRoot", str(fake))
+
+    assert uninstall.main(["--target", str(fake), "--remove-data",
+                           "--yes"]) == 1
+
+    assert "Refusing" in capsys.readouterr().out
+    assert (fake / ".vibeforma-install.json").is_file()
+
+
+# --- F80: --keep-data runs without the question ---------------------------
+
+
+def test_keep_data_does_not_ask(windows, tmp_path, monkeypatch):
+    target = service_target(tmp_path)
+
+    def must_not_ask(*_args):
+        raise AssertionError("--keep-data still asked the confirmation")
+
+    monkeypatch.setattr(uninstall, "input", must_not_ask, raising=False)
+
+    assert uninstall.main(["--target", str(target), "--keep-data"]) == 0
+
+    assert (target / "config.json").is_file()
+    assert not (target / "run.cmd").exists()
+    assert not (target / "uninstall.cmd").exists()
+
+
+def test_the_default_run_still_asks_and_a_no_cancels(windows, capsys,
+                                                     tmp_path, monkeypatch):
+    target = service_target(tmp_path)
+    monkeypatch.setattr(uninstall, "input", lambda *_args: "n", raising=False)
+
+    assert uninstall.main(["--target", str(target)]) == uninstall.CANCELLED
+
+    assert "Cancelled" in capsys.readouterr().out
+    for name in ("run.cmd", "config.json", "uninstall.cmd", "uninstall.py"):
+        assert (target / name).is_file()

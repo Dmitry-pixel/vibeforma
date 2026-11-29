@@ -1,4 +1,4 @@
-"""Connection facts: loopback endpoint, MCP launcher, masked token."""
+"""Connection facts: loopback endpoint, MCP launcher."""
 import os
 import time
 
@@ -13,12 +13,6 @@ def test_endpoint_is_loopback():
 def test_mcp_command_points_into_the_install_root():
     command = connect.mcp_command(r"D:\VibeForma")
     assert command.replace("\\", "/").endswith("VibeForma/mcp.cmd")
-
-
-def test_mask_token_keeps_only_the_tail():
-    assert connect.mask_token("abcdefgh") == "****efgh"
-    assert connect.mask_token("abcd") == "****"
-    assert connect.mask_token("") == ""
 
 
 @pytest.mark.skipif(os.name != "nt", reason="named pipes are Windows-only")

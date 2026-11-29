@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import types
+import wave
 
 import main
 import pytest
@@ -356,6 +357,22 @@ def test_jobs_json_contract_and_refusals(server, service):
         assert status == 400, (bad, payload)
 
 
+def test_jobs_payload_reports_the_engine_model(server, service):
+    # F82: the /jobs payload names the model that actually ran, the same
+    # line file_jobs writes into the transcript metadata of that job.
+    queue = FakeQueue()
+    queue.job.engine_model = "large-v3-turbo"
+    service.file_jobs = queue
+    body, ctype = _multipart({"file": ("clip.wav", b"RIFF")})
+
+    status, payload = _post(server, path="/jobs", body=body,
+                            content_type=ctype)
+    assert status == 202, payload
+    status, payload = _get(server, path="/jobs/job-1")
+
+    assert json.loads(payload)["model"] == "large-v3-turbo"
+
+
 class VerboseASR(FakeASR):
     """One segment with the engine readings and one word with probability."""
 
@@ -665,3 +682,379 @@ def test_non_ascii_token_answers_401(server):
 
     status, _ = _get(server)
     assert status == 200
+
+
+# -- card-354 audit regressions: F42, F47 ---------------------------------
+
+
+def _raw(httpd, method="GET", path="/health", host=None, origin=None,
+         token=TOKEN, body=None, content_type="audio/wav"):
+    """A request with a chosen Host: http.client sets the loopback Host by
+    itself, while a rebinding browser names its own domain there instead."""
+    port = httpd.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest(method, path, skip_host=host is not None,
+                        skip_accept_encoding=True)
+        if host is not None:
+            conn.putheader("Host", host)
+        if origin is not None:
+            conn.putheader("Origin", origin)
+        if token is not None:
+            conn.putheader(main.HTTP_TOKEN_HEADER, token)
+        if body is not None:
+            conn.putheader("Content-Type", content_type)
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders()
+        if body is not None:
+            conn.send(body)
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+
+def test_foreign_host_is_rejected_before_auth(server, service):
+    # F42: a DNS-rebinding page must not reach a handler even with the token.
+    port = server.server_address[1]
+    status, _ = _raw(server, "POST", "/transcribe",
+                     host=f"rebound.example:{port}", body=b"RIFF")
+    assert status == 403
+    assert service.state == main.STATE_IDLE
+    assert service.states == []
+
+    status, _ = _raw(server, "GET", "/health", host="rebound.example")
+    assert status == 403
+    # the refusal comes before the auth branch: no token, still 403
+    status, _ = _raw(server, "GET", "/health", host="rebound.example",
+                     token=None)
+    assert status == 403
+    status, _ = _raw(server, "DELETE", "/jobs/job-1",
+                     host="rebound.example")
+    assert status == 403
+    # a loopback name with a port other than the bound one is not this API
+    status, _ = _raw(server, "GET", "/health", host="localhost:1")
+    assert status == 403
+
+
+def test_local_host_and_origin_pass(server):
+    # F42: the same requests with a loopback Host keep the token as the only
+    # barrier: right token answers, wrong token still answers 401.
+    port = server.server_address[1]
+    status, _ = _raw(server, "GET", "/health", host=f"127.0.0.1:{port}")
+    assert status == 200
+    status, _ = _raw(server, "GET", "/health", host=f"localhost:{port}",
+                     origin=f"http://localhost:{port}")
+    assert status == 200
+    status, _ = _raw(server, "GET", "/health", host=f"127.0.0.1:{port}",
+                     origin="http://localhost:3000")
+    assert status == 200
+    status, _ = _raw(server, "GET", "/health", host=f"127.0.0.1:{port}",
+                     token="wrong")  # noqa: S106 - a test value
+    assert status == 401
+
+
+def test_foreign_origin_is_rejected(server):
+    # F42: a browser always sends Origin; a non-loopback one marks the page.
+    port = server.server_address[1]
+    status, _ = _raw(server, "GET", "/health", host=f"127.0.0.1:{port}",
+                     origin="http://rebound.example")
+    assert status == 403
+    status, _ = _raw(server, "GET", "/health", host=f"127.0.0.1:{port}",
+                     origin="null")
+    assert status == 403
+
+
+def test_v1_verbose_json_ignores_case(server, service, monkeypatch):
+    # F47: Verbose_JSON/VERBOSE_JSON are accepted and must answer the full
+    # verbose schema, exactly like the lowercase value; plain json keeps the
+    # short {"text": ...} shape.
+    import asr
+    monkeypatch.setattr(asr, "decode_audio_file",
+                        lambda *_args, **_kwargs: (object(), 1.0))
+    service.asr = VerboseASR()
+    service.file_jobs = object()
+    for value in (b"Verbose_JSON", b"VERBOSE_JSON", b" verbose_json "):
+        body, ctype = _multipart({
+            "file": ("clip.wav", b"RIFF"),
+            "response_format": ("", value),
+        })
+        status, payload = _post(server, path="/v1/audio/transcriptions",
+                                body=body, content_type=ctype)
+        assert status == 200, payload
+        answer = json.loads(payload)
+        assert "segments" in answer and "words" in answer, value
+        assert answer["words"][0]["probability"] == 0.75
+
+    body, ctype = _multipart({
+        "file": ("clip.wav", b"RIFF"),
+        "response_format": ("", b"json"),
+    })
+    status, payload = _post(server, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+    assert status == 200, payload
+    assert set(json.loads(payload)) == {"text"}
+
+
+# -- card-354 audit regressions: F85 --------------------------------------
+
+
+def _crafted_wav(frames=4000, rate=100):
+    """A tiny WAV whose header claims an insane rate (wave.open accepts it)."""
+    import io
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * frames)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("exc", [
+    ValueError("unsupported WAV sample rate 100 Hz, expected 8000..384000 Hz"),
+    RuntimeError("mono WAV required, channels=2"),
+    wave.Error("file could not be opened for reading"),
+])
+def test_transcribe_unusable_wav_answers_400(server, service, tmp_path,
+                                             monkeypatch, exc):
+    # F85: a crafted WAV used to die as a generic 500 (a MemoryError after a
+    # giant resample on a bigger file). The loader's refusal -- an insane
+    # header rate caught before any allocation, the wrong channels or width,
+    # an unreadable body -- is now a 400 naming the reason, the temp file is
+    # removed, and the service returns to idle.
+    import audio as stub
+
+    def reject(_path):
+        raise exc
+
+    monkeypatch.setattr(stub, "load_wav_16k", reject)
+
+    status, payload = _post(server, body=_crafted_wav())
+
+    assert status == 400, payload
+    answer = json.loads(payload)
+    assert answer["ok"] is False
+    assert "unusable WAV" in answer["error"]
+    assert str(exc) in answer["error"]
+    expected = [main.STATE_PROCESSING, main.STATE_IDLE]
+    deadline = time.time() + 2
+    while service.states != expected and time.time() < deadline:
+        time.sleep(0.02)
+    assert service.states == expected
+    assert list(tmp_path.glob("_http_in_*")) == []
+
+
+# -- card-354 audit regressions: F84 -----------------------------------------
+
+
+def _ops_stub(cfg, pipe=None, http_server=None):
+    """A SettingsOps with only the parts _apply_http_api reads."""
+    import vibeforma.settings_ops as settings_ops
+
+    ops = settings_ops.SettingsOps()
+    ops.cfg = cfg
+    ops.log = FakeLog()
+    ops.tray = None
+    ops.http_server = http_server
+    ops.pipe = pipe
+    return ops
+
+
+def test_settings_api_off_publishes_pipe_and_cfg(tmp_path, monkeypatch):
+    # F84: the off path rewrote location.json without the pipe and with the
+    # default limits; a harness reading the file after a settings save must
+    # see the live channel state, exactly as the startup publish does.
+    import types
+
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    ops = _ops_stub({"http_api": False, "http_port": 8787,
+                     "file_max_mb": 128, "file_max_s": 7200,
+                     "file_max_sync_s": 60},
+                    pipe=types.SimpleNamespace(name="pipe-test"))
+
+    ops._apply_http_api(False, 8787)
+
+    location = json.loads(target.read_text(encoding="utf-8"))
+    assert location["api"] == "off"
+    assert location["file_mode"] is True
+    assert location["pipe"]
+    assert location["max_file_mb"] == 128
+    assert location["max_file_s"] == 7200
+    assert location["max_sync_s"] == 60
+
+
+def test_settings_api_kept_publishes_the_bound_port(tmp_path, monkeypatch):
+    # F84: the "already running, same port" branch published api="on" alone;
+    # cfg and the live pipe must ride along, and an absent pipe still keeps
+    # file_mode false with no pipe named.
+    import types
+
+    import vibeforma.http_api as http_api
+    import vibeforma.settings_ops as settings_ops
+
+    target = tmp_path / "VibeForma" / "location.json"
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(settings_ops, "save", lambda cfg: None)
+    server = types.SimpleNamespace(server_address=("127.0.0.1", 4321))
+    ops = _ops_stub({"http_api": True, "http_port": 4321,
+                     "file_max_mb": 512}, http_server=server)
+
+    ops._apply_http_api(True, 4321)
+
+    location = json.loads(target.read_text(encoding="utf-8"))
+    assert location["api"] == "on"
+    assert location["port"] == 4321
+    assert location["file_mode"] is False
+    assert "pipe" not in location
+    assert location["max_file_mb"] == 512
+    assert location["max_file_s"] == 6 * 3600
+
+
+def test_settings_api_start_publishes_actual_port_and_mints_token(
+        tmp_path, monkeypatch):
+    # F84: the restart branch published without cfg. The real bound port is
+    # the one reported, the limits come from the live config, the token is
+    # minted for the listener - and never written into location.json.
+    import types
+
+    import vibeforma.http_api as http_api
+    import vibeforma.settings_ops as settings_ops
+
+    target = tmp_path / "VibeForma" / "location.json"
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(settings_ops, "save", lambda cfg: None)
+    seen = {}
+
+    def fake_start(cfg, svc, log):
+        seen["token"] = str(cfg.get("http_token") or "")
+        return types.SimpleNamespace(server_address=("127.0.0.1", 51234))
+
+    monkeypatch.setattr(settings_ops, "start_http_api", fake_start)
+    ops = _ops_stub({"http_api": True, "http_port": 8787,
+                     "file_max_mb": 256})
+
+    ops._apply_http_api(False, 8787)
+
+    location = json.loads(target.read_text(encoding="utf-8"))
+    assert location["api"] == "on"
+    assert location["port"] == 51234
+    assert location["max_file_mb"] == 256
+    assert location["file_mode"] is False
+    assert seen["token"]
+    assert ops.cfg["http_token"] == seen["token"]
+    assert "http_token" not in location
+    assert "token" not in location
+
+
+# -- card-354 audit regressions: F65 -----------------------------------------
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    if sys.platform != "win32":
+        pytest.skip("settings_window uses Windows APIs")
+    import tkinter
+
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display for a live Tk widget test")
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+def _clear_root(root):
+    for child in root.winfo_children():
+        child.destroy()
+
+
+def _system_tab_host(root, cfg):
+    import tkinter
+    import types
+
+    import i18n
+    import settings_window
+
+    class Host(settings_window.SettingsWindow):
+        def __init__(self):
+            self.win = root
+            self.cfg = cfg
+            self.tr = lambda key, **kw: i18n.t(cfg, key, **kw)
+            self._px = lambda value: int(round(value))
+            self.rows = {}
+            self._search_index = []
+            self._frame_key = {}
+            self.svc = types.SimpleNamespace(
+                input_device_names=lambda: [],
+                open_onboarding=lambda: None)
+            frame = tkinter.Frame(root)
+            self._frame_key[frame] = "system"
+            frame.pack()
+            self._build_system_tab(frame)
+
+    return Host()
+
+
+def test_ai_notes_hide_once_the_api_is_saved_on(tk_root):
+    # F65: the off/no-key notes were built once and never followed Save;
+    # turning the API on and minting the key must drop both, and turning
+    # it off again must show the off note back.
+    cfg = {"locale": "en", "http_api": False, "http_port": 8787}
+    host = _system_tab_host(tk_root, cfg)
+    try:
+        assert host._ai_off_note.winfo_manager() == "grid"
+        assert host._ai_no_key_note.winfo_manager() == "grid"
+        cfg["http_api"] = True
+        cfg["http_token"] = "minted-key-42"  # noqa: S105
+        host._refresh_ai_block()
+        assert host._ai_off_note.winfo_manager() == ""
+        assert host._ai_no_key_note.winfo_manager() == ""
+        cfg["http_api"] = False
+        host._refresh_ai_block()
+        assert host._ai_off_note.winfo_manager() == "grid"
+    finally:
+        _clear_root(tk_root)
+
+
+def test_copy_ai_instruction_carries_the_minted_key(tk_root):
+    # F65: the copyable instruction and the copied token were captured when
+    # the tab was built, so after enabling the API the copy still said
+    # "Key: -"; the text is now read live at copy time.
+    cfg = {"locale": "en", "http_api": False, "http_port": 8787}
+    host = _system_tab_host(tk_root, cfg)
+    try:
+        assert "Key: -" in host._ai_instruction()
+        cfg["http_api"] = True
+        cfg["http_token"] = "minted-key-42"  # noqa: S105
+        assert "Key: minted-key-42" in host._ai_instruction()
+        host._ai_copy_button.invoke()
+        clipboard = tk_root.clipboard_get()
+        assert "Key: minted-key-42" in clipboard
+        assert "Key: -" not in clipboard
+    finally:
+        _clear_root(tk_root)
+
+
+def test_ai_notes_follow_the_actual_bound_port(tk_root):
+    # F65: a busy preferred port falls back to a free one; after Save the
+    # port and endpoint notes must name the port the listener actually bound.
+    import types
+
+    cfg = {"locale": "en", "http_api": True, "http_port": 8787,
+           "http_token": "already-here"}
+    host = _system_tab_host(tk_root, cfg)
+    try:
+        assert "8787" in str(host._ai_http_note.cget("text"))
+        host.svc.http_server = types.SimpleNamespace(
+            server_address=("127.0.0.1", 51234))
+        host._refresh_ai_block()
+        assert "51234" in str(host._ai_http_note.cget("text"))
+        assert "51234" in str(host._ai_endpoint_note.cget("text"))
+    finally:
+        _clear_root(tk_root)

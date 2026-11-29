@@ -3,6 +3,7 @@ service side behind them (card-354 F51/F53 regressions)."""
 import json
 import logging
 import subprocess
+import threading
 import types
 
 import pytest
@@ -186,6 +187,19 @@ def test_error_and_install_failed_are_shown(panel):
     assert control.download.winfo_manager() == ""
 
 
+def test_installed_no_restart_has_its_own_line(panel):
+    """F55: the panel row for a relaunch that never started must name the
+    installed-but-not-restarted state, not the install failure."""
+    _root_, svc, control = panel
+    svc.update_check_state = "installed_no_restart"
+    svc.update_check_tag = "v0.4.3"
+    control.refresh()
+    assert control.status.cget("text") == "updates.installed_no_restart v0.4.3"
+    assert control.row.winfo_manager() == "pack"
+    assert control.download.winfo_manager() == ""
+    assert str(control.button.cget("state")) == "normal"
+
+
 # ---------------------------------------------------------------------------
 # Service side behind the control (no Tk needed). The network, the bootstrap
 # process and the restart worker are all faked: nothing is downloaded and
@@ -222,12 +236,16 @@ class _SyncThread:
     def start(self):
         self._target(*self._args, **self._kwargs)
 
+    def join(self, timeout=None):
+        pass  # start() already finished the target
+
 
 def _inline_threads(monkeypatch):
     from vibeforma import update_ops
 
     monkeypatch.setattr(update_ops, "threading",
-                        types.SimpleNamespace(Thread=_SyncThread))
+                        types.SimpleNamespace(Thread=_SyncThread,
+                                              Event=threading.Event))
 
 
 def _fake_release_bytes(monkeypatch):
@@ -406,3 +424,30 @@ def test_bootstrap_return_code_still_decides_without_a_timeout(monkeypatch, tmp_
 
     assert restarts2 == []
     assert svc2.update_check_state == "install_failed"
+
+
+def test_installed_but_not_restarted_is_not_install_failed(monkeypatch, tmp_path):
+    """F55 end to end: the bootstrap exits 0 (installed), the relaunch spawn
+    fails; the state must be installed_no_restart, the pending release is
+    gone, the service stays up and the guard still blocks auto retries."""
+    _install_service_dir(monkeypatch, tmp_path,
+                         {"complete": False, "version": "1.0.0"})
+    _fake_bootstrap(monkeypatch, _Proc(once=False, returncode=0))
+    _fake_release_bytes(monkeypatch)
+    _inline_threads(monkeypatch)
+    svc = _service()
+    monkeypatch.setattr(svc, "_source_checkout", lambda: False)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(svc, "_pythonw_path", lambda: None)
+    stopped = []
+    monkeypatch.setattr(svc, "shutdown", lambda: stopped.append(True))
+    svc.pending_update = dict(RELEASE)
+
+    assert svc.apply_pending_update() is True
+
+    assert svc.update_check_state == "installed_no_restart"
+    assert svc.pending_update is None
+    assert svc._update_failed is True
+    assert svc._update_busy is False
+    assert svc.state == "idle"
+    assert not stopped

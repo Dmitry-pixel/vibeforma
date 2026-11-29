@@ -1,5 +1,6 @@
 """Update flow: a check never installs in notify mode; updating blocks dictation."""
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -399,6 +400,8 @@ def test_skipped_file_job_triggers_auto_retry(monkeypatch):
 
 
 def test_failed_relaunch_keeps_the_service_and_sets_the_guard(monkeypatch):
+    """F55: a relaunch that never started is its own state, not the plain
+    install failure: the files are installed, only the restart did not."""
     svc = service("notify")
     monkeypatch.setattr("time.sleep", lambda _seconds: None)
     monkeypatch.setattr(svc, "_pythonw_path", lambda: None)
@@ -408,5 +411,49 @@ def test_failed_relaunch_keeps_the_service_and_sets_the_guard(monkeypatch):
     svc._restart_after_update("v9.9.9")
 
     assert svc._update_failed is True
-    assert svc.update_check_state == "install_failed"
+    assert svc.update_check_state == "installed_no_restart"
+    assert svc.update_check_state != "install_failed"
     assert not stopped
+
+
+def test_failed_relaunch_notification_says_installed_and_manual(monkeypatch):
+    """F55: the user-facing notice must read "installed, but did not
+    restart - start it manually", never "was not installed"."""
+    svc = service("notify")
+    svc.cfg["locale"] = "en"
+    tray = _Tray()
+    svc.attach_tray(tray)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(svc, "_pythonw_path", lambda: None)
+    monkeypatch.setattr(svc, "shutdown", lambda: None)
+
+    svc._restart_after_update("v9.9.9")
+
+    message = tray.messages[-1]
+    assert message != svc.tr("notify.update_install_fail", ver="v9.9.9")
+    assert "not installed" not in message
+    assert "installed" in message.lower()
+    assert "manual" in message.lower()
+
+
+def test_locales_name_installed_but_not_restarted_in_both_languages():
+    """F55, the wording itself: en and ru both call the state "installed,
+    but did not restart" and hint at a manual start."""
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "app", "locales")
+    with open(os.path.join(folder, "en.json"), encoding="utf-8") as handle:
+        en = json.load(handle)
+    with open(os.path.join(folder, "ru.json"), encoding="utf-8") as handle:
+        ru = json.load(handle)
+    keys = ("notify.update_installed_no_restart", "updates.installed_no_restart")
+    # "ne perezapustri" and "zapustite vruchnuyu" as escaped literals
+    not_restarted = ("\u043d\u0435 \u043f\u0435\u0440\u0435\u0437\u0430\u043f"
+                     "\u0443\u0441\u0442\u0438")
+    by_hand = ("\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 "
+               "\u0432\u0440\u0443\u0447\u043d\u0443\u044e")
+    for key in keys:
+        assert "installed" in en[key].lower()
+        assert "restart" in en[key].lower()
+        assert "manual" in en[key].lower()
+        assert not_restarted in ru[key]
+        assert by_hand in ru[key]

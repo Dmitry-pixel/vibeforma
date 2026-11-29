@@ -44,7 +44,7 @@ def _load_icon() -> Image.Image:
 
 
 class Tray:
-    """Menu: pause, input device, model, recognition language, logs, exit."""
+    """Menu: pause, input device, model, engine, language, logs, exit."""
 
     def __init__(self, service, log: logging.Logger):
         self.service = service
@@ -111,6 +111,9 @@ class Tray:
                     lambda item: service.tr("tray.model"),
                     pystray.Menu(self._models_submenu)),
                 pystray.MenuItem(
+                    lambda item: service.tr("tray.engine"),
+                    pystray.Menu(self._engines_submenu)),
+                pystray.MenuItem(
                     lambda item: service.tr("tray.lang"),
                     pystray.Menu(self._lang_submenu)),
                 pystray.MenuItem(
@@ -160,6 +163,18 @@ class Tray:
             mark = "•  " if self.service.current_model() == m else ""
             items.append(pystray.MenuItem(
                 mark + m, lambda *a, n=m: self.service.set_model(n)))
+        return items
+
+    def _engines_submenu(self):
+        # Dictation engine (card-385): an unavailable one is shown disabled
+        # with the reason in its label, so the person sees what to install.
+        items = []
+        for engine_id, label, enabled in self.service.engine_choices():
+            mark = "\u2022  " if self.service.current_engine() == engine_id else ""
+            items.append(pystray.MenuItem(
+                mark + label,
+                lambda *a, n=engine_id: self.service.set_engine(n),
+                enabled=enabled))
         return items
 
     def _on_settings(self, icon, item):

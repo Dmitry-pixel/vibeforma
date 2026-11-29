@@ -26,6 +26,9 @@ UPDATE_DEFERRED = "deferred"
 UPDATE_SOURCE_CHECKOUT = "source_checkout"
 UPDATE_ERROR = "error"
 UPDATE_INSTALL_FAILED = "install_failed"
+# The install succeeded but the relaunch spawn did not start: the new files
+# are on disk and a manual launch picks them up (card-354 F55).
+UPDATE_INSTALLED_NO_RESTART = "installed_no_restart"
 
 # The bootstrap runs pip and the model step: half an hour is generous for a
 # warm venv, and the install marker, not this timeout, decides the outcome.
@@ -405,12 +408,15 @@ class UpdateActions(ServiceHost):
         thread.join(timeout=15.0)
         if not started.is_set():
             self._update_failed = True
-            self.update_check_state = UPDATE_INSTALL_FAILED
+            # Not UPDATE_INSTALL_FAILED: the files really are installed, so
+            # saying "not installed" would send the user to re-run an
+            # install that already succeeded (card-354 F55).
+            self.update_check_state = UPDATE_INSTALLED_NO_RESTART
             self.log.error("Update %s installed, but the relaunch did not "
                            "start; the service keeps running", tag)
             if self.tray:
                 self.tray.notify(
-                    self.tr("notify.update_install_fail", ver=tag))
+                    self.tr("notify.update_installed_no_restart", ver=tag))
             return
         self.shutdown()
 

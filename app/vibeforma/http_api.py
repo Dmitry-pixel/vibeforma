@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import wave
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +44,7 @@ HTTP_MAX_BODY = 10 * 1000 * 1000   # bytes accepted for one request
 HTTP_MIN_INTERVAL_S = 1.0          # one request per second
 HTTP_BODY_CHUNK = 64 * 1024        # bytes held per read of a streamed upload
 HTTP_TOKEN_HEADER = "X-VibeForma-Token"  # noqa: S105 - a header name
+LOCAL_HOSTS = ("127.0.0.1", "localhost")  # the only Host/Origin names served
 FILE_FORMATS = ("txt", "json", "srt", "vtt")
 BEARER_PREFIX = "Bearer "   # Authorization: Bearer <http_token>
 PROMPT_MAX_CHARS = 1024     # OpenAI-compatible prompt cap for the file mode
@@ -319,6 +321,33 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             return bool(given) and hmac.compare_digest(
                 given.encode("utf-8", "surrogateescape"), token_bytes)
 
+        def _client_is_local(self) -> bool:
+            """Host and browser Origin must name this machine.
+
+            A page on a domain rebound to 127.0.0.1 carries that domain in
+            Host and Origin; refusing both before any handler runs keeps the
+            API out of reach even if the token leaks to the page's issuer.
+            Local tools send the loopback Host and usually no Origin at all.
+            """
+            bound = int(cast(tuple[str, int], self.server.server_address)[1])
+            try:
+                host = urllib.parse.urlsplit("//"
+                                             + self.headers.get("Host", ""))
+                if host.username or host.password:
+                    return False
+                if host.hostname not in LOCAL_HOSTS:
+                    return False
+                if host.port not in (None, bound):
+                    return False
+                origin = self.headers.get("Origin", "")
+                not_local = origin and (
+                    urllib.parse.urlsplit(origin).hostname not in LOCAL_HOSTS)
+                if not_local:
+                    return False
+            except ValueError:
+                return False
+            return True
+
         def _json(self, code: int, payload: dict[str, Any],
                   headers: dict[str, str] | None = None) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -420,6 +449,9 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
 
         # -- GET --------------------------------------------------------
         def do_GET(self) -> None:
+            if not self._client_is_local():
+                self._reject(403, "host or origin is not local")
+                return
             parsed = urllib.parse.urlsplit(self.path)
             route = parsed.path
             query = urllib.parse.parse_qs(parsed.query)
@@ -523,6 +555,9 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
 
         # -- POST -------------------------------------------------------
         def do_POST(self) -> None:
+            if not self._client_is_local():
+                self._reject(403, "host or origin is not local")
+                return
             route = urllib.parse.urlsplit(self.path).path
             if route == "/transcribe":
                 self._dictation()
@@ -583,7 +618,16 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
                 import audio as audio_mod
-                audio = audio_mod.load_wav_16k(tmp)
+                try:
+                    audio = audio_mod.load_wav_16k(tmp)
+                except (ValueError, RuntimeError, wave.Error) as e:
+                    # F85: a crafted WAV (an insane header rate refused before
+                    # any allocation, the wrong width or channels) is a bad
+                    # request: answer 400 with the loader's reason, never a
+                    # generic 500 and never a memory-exhausting resample.
+                    self._json(400, {"ok": False,
+                                     "error": f"unusable WAV: {e}"})
+                    return
                 text = svc.asr.transcribe(audio)
                 self._json(200, {"text": text})
             except Exception as e:  # report, never crash the server
@@ -646,7 +690,10 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                         return
                 fmt = (_form_text(fields, "response_format", "json")
                        or "json").lower()
-                if fmt == "verbose_json":
+                # verbose is read off the normalized value before the collapse,
+                # so Verbose_JSON/VERBOSE_JSON answer the full schema too.
+                verbose = fmt == "verbose_json"
+                if verbose:
                     fmt = "json"
                 if fmt not in ("json", "text", "srt", "vtt"):
                     self._json(400, {"ok": False,
@@ -664,7 +711,12 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     _form_text(fields, "timestamp_granularities[]", ""),
                     _form_text(fields, "timestamp_granularities", ""),
                 )).replace(",", " ")
-                words_on = bool(_form_bool(fields, "word_timestamps"))
+                words_flag = _form_bool(fields, "word_timestamps")
+                # An absent field follows the config, like job_payload does;
+                # bool(None) used to silence file_word_timestamps on /v1.
+                words_on = (bool(words_flag)
+                            if words_flag is not None
+                            else bool(cfg.get("file_word_timestamps", False)))
                 if "word" in granularities.lower().split():
                     words_on = True
                 if not service_idle():
@@ -700,8 +752,6 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     meta = {"language": language, "model": actual_model(),
                             "duration": duration}
                     if fmt == "json":
-                        verbose = (_form_text(fields, "response_format", "")
-                                   == "verbose_json")
                         if verbose:
                             from transcript import to_json
                             self._text(200, to_json(segments, meta),
@@ -863,6 +913,9 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
 
         # -- DELETE -----------------------------------------------------
         def do_DELETE(self) -> None:
+            if not self._client_is_local():
+                self._reject(403, "host or origin is not local")
+                return
             route = urllib.parse.urlsplit(self.path).path
             if not route.startswith("/jobs/"):
                 self._reject(404)

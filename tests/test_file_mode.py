@@ -249,6 +249,9 @@ class _SlowASR:
             if kwargs.get("should_stop") and kwargs["should_stop"]():
                 return
             while kwargs.get("should_pause") and kwargs["should_pause"]():
+                # Mirrors asr._pause: a stop wins over the pause wait.
+                if kwargs.get("should_stop") and kwargs["should_stop"]():
+                    return
                 time.sleep(0.02)
             if self.delay:
                 time.sleep(self.delay)
@@ -352,6 +355,156 @@ def test_file_jobs_cancel_is_cooperative(tmp_path):
         assert queue.cancel(job.id) is True
         assert _wait(job) == "cancelled"
         assert queue.cancel(job.id) is False
+    finally:
+        queue.shutdown()
+
+
+def test_file_jobs_cancel_during_a_pause_is_not_overwritten(tmp_path):
+    # F73: a cancelled job must not be moved back to PAUSED when the
+    # dictation check runs: the cancel wins, the job ends cancelled and
+    # no output file is written.
+    source = tmp_path / "clip.wav"
+    source.write_bytes(b"RIFF")
+    asr = _SlowASR(delay=0.05)
+    queue = _jobs(asr=asr)
+    try:
+        job = queue.submit(str(source), formats=["srt"])
+        deadline = time.time() + 5
+        while time.time() < deadline and job.state != "running":
+            time.sleep(0.02)
+        queue.dictation_active(True)
+        deadline = time.time() + 5
+        while time.time() < deadline and job.state != "paused":
+            time.sleep(0.02)
+        assert job.state == "paused", job.state
+        assert queue.cancel(job.id) is True
+        # Hold the dictation while the engine keeps polling the pause gate:
+        # the old gate rewrote CANCELLED as PAUSED inside this window.
+        time.sleep(0.3)
+        assert job.state == "cancelled"
+        queue.dictation_active(False)
+        assert _wait(job) == "cancelled"
+        assert job.state == "cancelled"
+        assert not (tmp_path / "clip.srt").exists()
+    finally:
+        queue.shutdown()
+
+
+def test_file_jobs_temp_source_removed_on_cancel_before_start(tmp_path):
+    # F75: a queued upload cancelled before the worker takes it leaves no
+    # copy behind: the cancel path removes the file the worker will not see.
+    source = tmp_path / "upload.wav"
+    source.write_bytes(b"RIFF")
+    queue = _jobs()
+    try:
+        queue.dictation_active(True)
+        job = queue.submit(str(source), temporary=True)
+        assert job.state == "queued"
+        assert queue.cancel(job.id) is True
+        assert not source.exists()
+    finally:
+        queue.shutdown()
+
+
+def test_file_jobs_temp_source_removed_when_run_starts_cancelled(tmp_path):
+    # F75: a cancel racing between _next_job and _run still owns cleanup:
+    # the early terminal exit removes the upload copy and writes nothing.
+    import file_jobs
+    source = tmp_path / "upload.wav"
+    source.write_bytes(b"RIFF")
+    queue = _jobs()
+    try:
+        queue.dictation_active(True)
+        job = queue.submit(str(source), temporary=True, formats=["txt"])
+        job.state = file_jobs.CANCELLED
+        queue._run(job)
+        assert job.state == "cancelled"
+        assert job.outputs == []
+        assert not source.exists()
+        assert not (tmp_path / "upload.txt").exists()
+    finally:
+        queue.shutdown()
+
+
+def test_file_jobs_temp_source_removed_on_shutdown(tmp_path):
+    # F75: the queue ending is a terminal outcome too: an upload still
+    # waiting in the queue is cancelled and its copy goes with it.
+    source = tmp_path / "upload.wav"
+    source.write_bytes(b"RIFF")
+    queue = _jobs()
+    queue.dictation_active(True)
+    job = queue.submit(str(source), temporary=True)
+    queue.shutdown()
+    assert job.state == "cancelled"
+    assert not source.exists()
+
+
+def test_file_jobs_json_metadata_names_the_engine_model(tmp_path):
+    # F82: transcript metadata reports the model that actually ran, as the
+    # engine_model field promises; a request alias never rewrites it.
+    source = tmp_path / "clip.wav"
+    source.write_bytes(b"RIFF")
+    asr = _SlowASR()
+    asr.model_name = "large-v3-turbo"
+    queue = _jobs(asr=asr)
+    try:
+        job = queue.submit(str(source), model="whisper-1", formats=["json"])
+        assert job.model == "whisper-1"
+        assert job.engine_model == "large-v3-turbo"
+        assert _wait(job) == "done"
+        reported = json.loads(queue.result(job.id, "json"))["model"]
+        assert reported == "large-v3-turbo"
+        written = json.loads(
+            (tmp_path / "clip.json").read_text(encoding="utf-8"))
+        assert written["model"] == "large-v3-turbo"
+    finally:
+        queue.shutdown()
+
+
+def test_file_jobs_temporary_writes_no_text_beside_the_source(tmp_path):
+    # F86: an upload's transcript is served by /jobs/<id>/result; a done
+    # temporary job leaves no text in the log folder next to the copy.
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    source = logs / "_file_job_clip.wav"
+    source.write_bytes(b"RIFF")
+    queue = _jobs()
+    try:
+        job = queue.submit(str(source), temporary=True,
+                           formats=["txt", "srt", "json"])
+        assert _wait(job) == "done"
+        # The copy goes in the worker's cleanup step, just after DONE.
+        deadline = time.time() + 5
+        while time.time() < deadline and any(logs.iterdir()):
+            time.sleep(0.02)
+        assert job.outputs == []
+        assert not any(logs.iterdir())
+        assert "first phrase" in queue.result(job.id, "txt")
+    finally:
+        queue.shutdown()
+
+
+def test_file_jobs_trusted_source_stays_local(tmp_path, monkeypatch):
+    # F87: the tray dialog lifts file_roots, not locality: a UNC or device
+    # path is refused like resolve_folder and _batch_source refuse them.
+    import file_jobs
+    queue = _jobs()
+    try:
+        with pytest.raises(file_jobs.FilePathError) as unc:
+            queue.submit("\\\\server\\share\\clip.wav", trusted=True)
+        assert "network" in str(unc.value)
+        with pytest.raises(file_jobs.FilePathError) as device:
+            queue.submit("\\\\.\\CdRom0\\clip.wav", trusted=True)
+        assert "not allowed" in str(device.value)
+        source = tmp_path / "clip.wav"
+        source.write_bytes(b"RIFF")
+        ok = queue.submit(str(source), trusted=True)
+        assert _wait(ok) == "done"
+        # A local disk that is not fixed or removable is refused too.
+        monkeypatch.setattr(file_jobs, "_is_local", lambda _path: False)
+        with pytest.raises(file_jobs.FilePathError) as remote:
+            queue.submit(str(source), trusted=True)
+        assert "local" in str(remote.value)
     finally:
         queue.shutdown()
 
@@ -691,6 +844,69 @@ def test_http_jobs_refuse_a_path_outside_the_roots(server, tmp_path):
     assert status == 403
 
 
+def test_http_jobs_model_matches_transcript_metadata(server, tmp_path):
+    # F82: /jobs and the transcript metadata of the same job report one
+    # model line: the engine that ran, not the alias the caller requested.
+    httpd, service, _cfg = server
+    service.asr.model_name = "large-v3-turbo"
+    source = tmp_path / "clip.wav"
+    source.write_bytes(_wav_bytes(0.2))
+    payload = json.dumps({"path": str(source), "formats": ["json"],
+                          "model": "whisper-1"}).encode()
+    status, body, _ = _http(httpd, "POST", "/jobs", body=payload,
+                            headers={"Content-Type": "application/json"})
+    assert status == 202, body
+    job_id = json.loads(body)["job_id"]
+    job = {}
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        _status, body, _h = _http(httpd, "GET", "/jobs/" + job_id)
+        job = json.loads(body)
+        if job["state"] in ("done", "error", "cancelled"):
+            break
+        time.sleep(0.02)
+    assert job["state"] == "done", job
+    status, rbody, _ = _http(httpd, "GET",
+                             "/jobs/" + job_id + "/result?format=json")
+    assert status == 200
+    assert job["model"] == json.loads(rbody)["model"] == "large-v3-turbo"
+
+
+def test_http_multipart_job_leaves_no_text_in_logs(server, tmp_path):
+    # F86: the upload copy of a multipart job is transient and its text is
+    # served by /jobs/<id>/result: neither stays behind in the log folder.
+    httpd, _service, _cfg = server
+    body, ctype = _multipart({
+        "file": ("clip.wav", _wav_bytes(0.2)),
+        "formats": ("", b"txt,srt"),
+    })
+    status, payload, _ = _http(httpd, "POST", "/jobs", body=body,
+                               headers={"Content-Type": ctype})
+    assert status == 202, payload
+    job_id = json.loads(payload)["job_id"]
+    job = {}
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        _status, payload, _h = _http(httpd, "GET", "/jobs/" + job_id)
+        job = json.loads(payload)
+        if job["state"] in ("done", "error", "cancelled"):
+            break
+        time.sleep(0.02)
+    assert job["state"] == "done", job
+    # The upload copy goes in the worker's cleanup step, just after DONE.
+    deadline = time.time() + 5
+    while time.time() < deadline and list(tmp_path.glob("_file_job_*")):
+        time.sleep(0.02)
+    assert job["outputs"] == []
+    assert list(tmp_path.glob("_file_job_*")) == []
+    assert list(tmp_path.glob("*.txt")) == []
+    assert list(tmp_path.glob("*.srt")) == []
+    status, text, _ = _http(httpd, "GET",
+                            "/jobs/" + job_id + "/result?format=txt")
+    assert status == 200
+    assert b"first phrase" in text
+
+
 # -- CLI ---------------------------------------------------------------
 def test_parse_transcribe_arguments():
     from vibeforma import app as app_mod
@@ -922,7 +1138,7 @@ def test_pipe_client_without_a_service_reports_unavailable():
 def test_config_has_file_mode_limits_and_version():
     import config
 
-    assert config.VERSION == "0.5.12"
+    assert config.VERSION == "0.5.13"
     for key in ("file_roots", "file_max_mb", "file_max_s", "file_max_sync_s",
                 "job_keep_s", "file_word_timestamps"):
         assert key in config.DEFAULTS
@@ -1665,3 +1881,53 @@ def test_batched_config_defaults(tmp_path, monkeypatch):
     loaded = config.load()
     assert loaded["file_batched"] is True
     assert loaded["file_batch_size"] == 8
+
+
+# -- card-354 audit regressions: F46, F47 ---------------------------------
+
+
+def test_http_openai_word_timestamps_absent_follows_config(server):
+    # F46: /v1 without the field resolves None through file_word_timestamps,
+    # like job_payload does, instead of bool(None) silencing the config.
+    httpd, service, cfg = server
+    body, ctype = _multipart({"file": ("clip.wav", _wav_bytes())})
+    status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
+                               body=body, headers={"Content-Type": ctype})
+    assert status == 200, payload
+    assert service.asr.calls[-1]["word_timestamps"] is False
+
+    cfg["file_word_timestamps"] = True
+    status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
+                               body=body, headers={"Content-Type": ctype})
+    assert status == 200, payload
+    assert service.asr.calls[-1]["word_timestamps"] is True
+
+    # an explicit field wins over the configured default, as before
+    body, ctype = _multipart({"file": ("clip.wav", _wav_bytes()),
+                              "word_timestamps": ("", b"false")})
+    status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
+                               body=body, headers={"Content-Type": ctype})
+    assert status == 200, payload
+    assert service.asr.calls[-1]["word_timestamps"] is False
+
+
+def test_http_openai_verbose_json_ignores_case(server):
+    # F47: a mixed-case verbose_json must answer the full verbose schema;
+    # the lowercase value is unchanged.
+    httpd, _service, _cfg = server
+    for value in (b"verbose_json", b"Verbose_JSON", b"VERBOSE_JSON"):
+        body, ctype = _multipart({"file": ("clip.wav", _wav_bytes()),
+                                  "response_format": ("", value)})
+        status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
+                                   body=body, headers={"Content-Type": ctype})
+        assert status == 200, payload
+        answer = json.loads(payload)
+        assert "segments" in answer and "words" in answer, value
+        assert answer["text"] == "first phrase second phrase"
+
+    body, ctype = _multipart({"file": ("clip.wav", _wav_bytes()),
+                              "response_format": ("", b"json")})
+    status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
+                               body=body, headers={"Content-Type": ctype})
+    assert status == 200, payload
+    assert set(json.loads(payload)) == {"text"}

@@ -1,0 +1,26 @@
+# GigaAM engine dependencies (card-398). Installed as a separate step after
+# the base dependencies; app/gigaam/ itself is vendored, never pip-installed.
+# The verified CPU pair, WER 0 and RTF 0.074: torch 2.15.0+cpu and
+# torchaudio 2.11.1+cpu come from download.pytorch.org/whl/cpu, never from
+# PyPI (the PyPI Windows wheels carry CUDA). torch 2.15 has no cp310 wheel,
+# so the install step runs only on Python 3.11+.
+# The lock with hashes is app/requirements-gigaam.txt; regenerate it with:
+#   uv pip compile app/requirements-gigaam.in --generate-hashes \
+#       --universal --python-version 3.11 --no-header \
+#       --index-strategy unsafe-best-match \
+#       --extra-index-url https://download.pytorch.org/whl/cpu \
+#       --upgrade -o app/requirements-gigaam.txt
+# The lock is universal (one file for Python 3.11+): the wheels below differ
+# per interpreter, so a lock pinned to one version fails --require-hashes on
+# another. --upgrade is required on a rebuild into the same path: without it
+# uv prefers the pins already in the output file and keeps stale ones.
+torch==2.15.0+cpu
+torchaudio==2.11.1+cpu
+# The package imports hydra (and omegaconf through it), sentencepiece,
+# soundfile and tqdm. numpy and typing-extensions are already in
+# app/requirements.txt.
+hydra-core
+omegaconf
+sentencepiece
+soundfile
+tqdm

@@ -62,7 +62,7 @@ def test_delete_takes_the_wav_with_the_record(tmp_path):
     path = h.record_audio_path(h.load()[0])
     assert os.path.isfile(path)
 
-    h.delete(0)
+    h.delete(h.load()[0]["ts"])
 
     assert not os.path.isfile(path)
     assert [r["text"] for r in h.load()] == ["two"]
@@ -342,3 +342,27 @@ def test_retranscribe_last_without_saved_sound_says_so(tmp_path, monkeypatch):
     assert svc.live["last"] == svc.tr("history.no_audio")
     assert FakeAsr.calls == []
     assert FakeAsr.built == []
+
+
+def test_retranscribe_last_refuses_while_updating_without_loading(tmp_path,
+                                                                  monkeypatch):
+    """F29: the UPDATING refusal lands before the temporary engine is built.
+
+    A retry asked for during an update is turned away with the wait notice;
+    no second set of weights may reach memory beside the updating one.
+    """
+    from vibeforma import STATE_UPDATING
+
+    svc = make_retranscribe_service(tmp_path, monkeypatch)
+    svc.state = STATE_UPDATING
+
+    def forbidden_load(self):
+        raise AssertionError("no weights load while the app is updating")
+
+    monkeypatch.setattr(FakeAsr, "load", forbidden_load)
+
+    assert svc.retranscribe_last("small", "prompt") == ""
+
+    assert svc.live["last"] == svc.tr("notify.wait_cycle")
+    assert FakeAsr.built == []
+    assert FakeAsr.calls == []

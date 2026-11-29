@@ -30,11 +30,13 @@ WINDOWS_MIN_BUILD = 17763
 PYTHON_MIN = (3, 10)
 PYTHON_MAX_EXCLUSIVE = (3, 15)
 SUPPORTED_ARCH = {"amd64", "x86_64", "arm64", "aarch64"}
-FREE_SPACE_HEADROOM_GB = 4
+# 4 GB of room plus the ~1.6 GB the GigaAM step adds (torch and its deps).
+FREE_SPACE_HEADROOM_GB = 6
 PRODUCT_FILES = ("run.cmd", "mcp.cmd", "requirements.txt", "requirements-cuda.txt",
                  "requirements.in", "requirements-cuda.in",
+                 "requirements-gigaam.txt", "requirements-gigaam.in",
                  "uninstall.cmd", "uninstall.py", "test_ru.wav", "config.json")
-PRODUCT_DIRS = ("assets", "locales", "vibeforma")
+PRODUCT_DIRS = ("assets", "gigaam", "locales", "vibeforma")
 OWN_DIRS = (".venv", "models", "logs")
 LOG_TAIL_LINES = 12
 

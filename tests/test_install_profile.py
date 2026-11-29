@@ -26,12 +26,15 @@ class FakeRun:
         args = list(args)
         self.calls.append(args)
         line = " ".join(str(part) for part in args)
+        # a -c probe answers like the child would: the GigaAM step reads the
+        # .venv version from it (3.11.9), the model probe finds no CACHED
+        out = "3.11.9\n" if "-c" in args else ""
         if "-m venv" in line and self.target is not None:
             venv_probe(self.target)
         for marker, code in self.failures:
             if marker in line:
                 return subprocess.CompletedProcess(args, code, "", "boom")
-        return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, out, "")
 
 
 @pytest.fixture(autouse=True)
@@ -104,6 +107,41 @@ def test_requirements_split():
     assert "faster-whisper==" in cuda
     assert "nvidia-cublas-cu12" in cuda
     assert "nvidia-cudnn-cu12" in cuda
+
+
+def test_gigaam_lock_pins_the_verified_cpu_pair():
+    lock = (ROOT / "app" / "requirements-gigaam.txt").read_text(encoding="utf-8")
+    assert "torch==2.15.0+cpu" in lock
+    assert "torchaudio==2.11.1+cpu" in lock
+    assert "--hash=sha256:" in lock
+    for pin in ("hydra-core==", "omegaconf==", "sentencepiece==",
+                "soundfile==", "tqdm=="):
+        assert pin in lock
+    # the lock is universal: one file for 3.11+, one pin per interpreter
+    # range, and a hash set wide enough for the wheel any of them picks
+    assert "markupsafe==3.0.4" in lock
+    assert "numpy==2.4.6 ; python_full_version < '3.12'" in lock
+    assert "numpy==2.5.5 ; python_full_version >= '3.12'" in lock
+    # the lock is built from its input, never from the base requirements
+    entry = (ROOT / "app" / "requirements-gigaam.in").read_text(encoding="utf-8")
+    assert "uv pip compile app/requirements-gigaam.in" in entry
+    assert "download.pytorch.org/whl/cpu" in entry
+    assert "--universal" in entry
+    assert "unsafe-best-match" in entry
+    # a rebuild into the same path keeps the old pins without --upgrade
+    assert "--upgrade -o app/requirements-gigaam.txt" in entry
+
+
+def test_the_gigaam_payload_is_part_of_the_product():
+    assert {"requirements-gigaam.in", "requirements-gigaam.txt"} <= set(
+        install.PRODUCT_FILES)
+    assert "gigaam" in install.PRODUCT_DIRS
+    assert (ROOT / "app" / "gigaam" / "LICENSE").is_file()
+    # the preflight reserves the ~1.6 GB of CPU torch on top of the base
+    need = int((install.MODEL_GB["small"] + 6) * 1024 ** 3)
+    install.check_disk("C:/vf", "small", available=need)
+    with pytest.raises(install.InstallError, match="free space"):
+        install.check_disk("C:/vf", "small", available=need - 1)
 
 
 def test_unattended_setup_defaults(monkeypatch):
@@ -249,10 +287,15 @@ def test_uninstall_plan_keeps_user_data(tmp_path):
     names = {Path(item).name for item in items}
     assert "models" not in names and "logs" not in names
     assert "config.json" not in names
-    assert {"run.cmd", "uninstall.py", ".venv"} <= names
+    assert {"run.cmd", ".venv"} <= names
+    # SELF_FILES stay out of the plan (F71): the batch removes itself detached
+    # after the pause, and the script survives until a run succeeded.
+    assert "uninstall.py" not in names and "uninstall.cmd" not in names
     removed = uninstall.removal_plan(str(tmp_path), keep_data=False)
     removed_names = {Path(item).name for item in removed}
     assert {"models", "logs", "config.json"} <= removed_names
+    assert "uninstall.py" not in removed_names
+    assert "uninstall.cmd" not in removed_names
 
 
 def test_uninstall_refuses_a_foreign_folder(tmp_path):

@@ -55,6 +55,15 @@ SYSTEM_PARTIAL_EVERY_S = 4.0
 # (card-354 F5). The values match the config defaults.
 MAX_RECORD_S_DEFAULT = 120.0
 SILENCE_MS_DEFAULT = 2000.0
+# A crafted WAV header may claim any sample rate, and wave.open accepts it
+# (a rate of 1 reads fine). The resampler emits about n * 16000 / rate
+# samples, so a small file with a tiny rate blows up into an allocation that
+# exhausts memory before recognition ever starts (card-354 F85). Rates
+# outside this range are refused, and a whole-buffer resample is capped by
+# output seconds, both checked before the filter allocates anything.
+WAV_RATE_MIN = 8000       # telephone narrowband: the lowest real PCM rate
+WAV_RATE_MAX = 384000     # 8 x 48 kHz: above every consumer PCM device
+RESAMPLE_MAX_OUTPUT_S = 3600.0   # one hour of 16 kHz audio per file resample
 
 
 def _limit_number(cfg, key, default):
@@ -84,6 +93,15 @@ class Resampler:
     def __init__(self, src_rate, dst_rate=SAMPLE_RATE, taps=127, beta=10.0):
         self.src_rate = float(src_rate)
         self.dst_rate = float(dst_rate)
+        # F85: refuse an insane rate on every construction path, before the
+        # filter allocates anything. A NaN compares false everywhere and is
+        # refused with the rest.
+        for name, value in (("source", self.src_rate),
+                            ("target", self.dst_rate)):
+            if not WAV_RATE_MIN <= value <= WAV_RATE_MAX:
+                raise ValueError(
+                    f"unsupported {name} rate {value:g} Hz, expected "
+                    f"{WAV_RATE_MIN}..{WAV_RATE_MAX} Hz")
         self.step = self.src_rate / self.dst_rate
         if taps % 2 == 0:
             taps += 1
@@ -126,7 +144,15 @@ def resample_16k(audio, rate):
     a = np.asarray(audio, dtype=np.float32).reshape(-1)
     if int(round(rate)) == SAMPLE_RATE:
         return a
-    r = Resampler(rate)
+    r = Resampler(rate)          # F85: an insane header rate is refused here
+    # The filter emits about one output sample per ``step`` input samples;
+    # cap the count before process() allocates its tap windows (F85).
+    expected = int(a.size * r.dst_rate / r.src_rate) + r.taps + 1
+    cap = int(SAMPLE_RATE * RESAMPLE_MAX_OUTPUT_S)
+    if expected > cap:
+        raise ValueError(
+            f"resampling {a.size} samples at {r.src_rate:g} Hz would output "
+            f"{expected} samples, over the cap of {cap}")
     tail = np.zeros(r.taps, dtype=np.float32)   # flush the filter's look-ahead
     return r.process(np.concatenate((a, tail)))
 
@@ -237,6 +263,12 @@ def load_wav_16k(path):
         rate = w.getframerate()
         channels = w.getnchannels()
         sampwidth = w.getsampwidth()
+        # F85: the header rate decides the output size, so it is checked
+        # before the frames are read and long before the resampler allocates.
+        if not WAV_RATE_MIN <= rate <= WAV_RATE_MAX:
+            raise ValueError(
+                f"unsupported WAV sample rate {rate} Hz, expected "
+                f"{WAV_RATE_MIN}..{WAV_RATE_MAX} Hz")
         raw = w.readframes(w.getnframes())
     if sampwidth != 2:
         raise RuntimeError(
@@ -336,13 +368,6 @@ class Recorder:
         # loop free and memory flat. A microphone take has no writer.
         self._writer = None
         self._recording_path = ""
-
-    # -- live indicators ---------------------------------------------------
-    def live(self):
-        """(level_rms, vad_prob, seconds_recorded) for the HUD."""
-        if self._t_start is None:
-            return 0.0, 0.0, 0.0
-        return self.level, self.vad_p, time.monotonic() - self._t_start
 
     # -- lifecycle ---------------------------------------------------------
     def _open(self, device, rate, channels):
@@ -587,7 +612,10 @@ class Recorder:
             "Recording stopped: %.1f s, queue overruns: %d", dur, self._overruns
         )
         if self.live_state is not None:
+            # The HUD's speech dot reads both live keys: a take that ended
+            # while the last frame was voiced must not leave it lit.
             self.live_state["level"] = 0.0
+            self.live_state["vad"] = 0.0
         return buf
 
     def had_speech(self):

@@ -1,6 +1,9 @@
 """Updater pure logic: version parsing, comparison, release parsing offline."""
 import hashlib
 import json
+import logging
+import time
+import types
 
 import pytest
 import updater
@@ -156,3 +159,55 @@ def test_is_source_checkout_needs_pyproject_and_no_marker(tmp_path):
     assert updater.is_source_checkout(str(service))
     (service / ".vibeforma-install.json").write_text("{}", encoding="utf-8")
     assert not updater.is_source_checkout(str(service))
+
+
+# F56: the checker loop must survive any update_interval_h value. Before the
+# fix float() ran outside the loop's try, so null or "abc" raised TypeError or
+# ValueError, killed the daemon thread after the startup sleep, and silent
+# checks stayed off until the next service restart.
+@pytest.mark.parametrize("value,expected", [
+    (None, 7200.0),
+    ("abc", 7200.0),
+    ([1, 2], 7200.0),
+    ({"h": 5}, 7200.0),
+    (2, 7200.0),
+    (3, 10800.0),
+    ("2.5", 9000.0),
+])
+def test_checker_thread_survives_a_non_numeric_interval(monkeypatch, value,
+                                                        expected):
+    """The loop must reach its second sleep (the interval one), falling back
+    to the 2 h default for a value float() cannot read."""
+    import threading
+
+    from vibeforma import updates
+
+    class _StopLoop(Exception):
+        pass
+
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 2:
+            raise _StopLoop  # end the thread right after the first pass
+
+    # _StopLoop is the test's own way to end the loop, not a failure:
+    # keep it out of pytest's unhandled-thread-exception report.
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    log = logging.getLogger("test-non-numeric-interval")
+    log.addHandler(logging.NullHandler())
+    monkeypatch.setattr(updates, "time",
+                        types.SimpleNamespace(sleep=fake_sleep))
+    svc = types.SimpleNamespace(state=updates.STATE_IDLE,
+                                check_updates=lambda: None)
+    cfg = {"update_check": True, "update_interval_h": value}
+
+    updates.start_update_checker(cfg, svc, log)
+
+    for _ in range(500):  # wait for the daemon thread's first pass
+        if len(sleeps) >= 2:
+            break
+        time.sleep(0.01)
+
+    assert sleeps == [90, expected]

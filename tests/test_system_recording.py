@@ -500,3 +500,41 @@ def test_shutdown_closes_a_take_in_flight(tmp_path):
 
     assert recorder.stopped is True
     assert svc.recorder is None
+
+
+def test_cancel_of_a_system_take_keeps_the_wav_and_names_it(tmp_path):
+    # F33: Esc on a system take closes the WAV, keeps it on disk, queues
+    # nothing, and the notice names the file it left there (by design).
+    cfg = {"audio_source": "system", "locale": "en",
+           "system_recordings_dir": str(tmp_path)}
+    wav = _record(cfg)
+    assert os.path.isfile(wav)
+    svc = _service(cfg)
+    svc._chunk_worker = None
+    rec = _FakeRecorder(wav)
+    svc.recorder = rec
+    tray = _Tray()
+    svc.tray = tray
+    states: list[str] = []
+    submitted: list[str] = []
+    svc.file_jobs = type("Jobs", (), {
+        "submit": lambda self, path, **kwargs: submitted.append(path)})()
+
+    def _set_state(state: str) -> None:
+        svc.state = state
+        states.append(state)
+
+    svc._set_state = _set_state  # type: ignore[method-assign]
+
+    svc.cancel_recording()
+
+    assert rec.stopped is True
+    assert states == [STATE_IDLE]
+    assert os.path.isfile(wav)          # kept by design: the behavior is unchanged
+    assert submitted == []              # nothing queued for transcription
+    assert svc.live["draft"] == ""
+    message = svc.live["last"]
+    assert message == svc.tr("notify.cancelled_recording_system", path=wav)
+    assert wav in message
+    assert "stays on disk" in message   # honest text, not "nothing is saved"
+    assert tray.messages == [message]

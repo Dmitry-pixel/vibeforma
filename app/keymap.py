@@ -59,5 +59,15 @@ def combo_tokens(combo: str) -> list[str]:
 
 
 def combo_to_pynput(combo: str) -> str:
-    """'control+alt+space' -> '<ctrl>+<alt>+<space>', what HotKey.parse takes."""
-    return "+".join(f"<{token}>" for token in combo_tokens(combo))
+    """'control+alt+v' -> '<ctrl>+<alt>+v', what HotKey.parse takes.
+
+    pynput takes a bare character and a name inside brackets, and refuses a
+    bracketed single character: '<v>' matches no Key and no integer vk, so
+    bracketing a letter makes Ctrl+Shift+V invalid in every screen. Only an
+    ASCII character is handed bare; a non-ASCII one keeps its brackets, which
+    pynput refuses, so a hand-edited combo on another layout still falls back.
+    """
+    return "+".join(
+        token if len(token) == 1 and token.isascii() else f"<{token}>"
+        for token in combo_tokens(combo)
+    )

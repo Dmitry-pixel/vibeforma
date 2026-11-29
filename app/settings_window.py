@@ -1,9 +1,9 @@
 """Settings dialog (tkinter Toplevel) — lives on the HUD main thread.
 
-Localized through i18n (en/ru shipped). A sidebar of eight sections
-(Recording / Model & language / Dictionary / Snippets / History / Statistics /
-Appearance / System) keeps the window compact no matter how many settings
-land. The model tab switches models through a progress dialog (download ->
+Localized through i18n (en/ru shipped). A sidebar of nine sections
+(Recording / Hotkeys / Model & language / Dictionary / Snippets / History /
+Statistics / Appearance / System) keeps the window compact no matter how many
+settings land. The model tab switches models through a progress dialog (download ->
 load -> remove old on request). Dictionary, snippets and history are local:
 no cloud, no account.
 """
@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import dictionary
 import dictlearn
+import engine_catalog
 import history
 import i18n
 import model_folders
@@ -592,11 +593,12 @@ class SettingsWindow:
 
     def _note(self, f, text):
         self.rows[f] = self.rows.get(f, 0)
-        tk.Label(f, text=text, font=("Segoe UI", 9), fg=DIM,
-                 bg=BG, wraplength=self._px(470), justify="left").grid(
-            row=self.rows[f], column=0, columnspan=2, sticky="w",
-            padx=self._px(18), pady=(0, self._px(2)))
+        note = tk.Label(f, text=text, font=("Segoe UI", 9), fg=DIM,
+                        bg=BG, wraplength=self._px(470), justify="left")
+        note.grid(row=self.rows[f], column=0, columnspan=2, sticky="w",
+                  padx=self._px(18), pady=(0, self._px(2)))
         self.rows[f] += 1
+        return note
 
     def _copy_api(self, text):
         """Put a connection fact on the clipboard and say so."""
@@ -604,6 +606,50 @@ class SettingsWindow:
         self.win.clipboard_append(str(text))
         if hasattr(self, "ai_status"):
             self.ai_status.configure(text=self.tr("settings.ai_copied"))
+
+    def _ai_actual_port(self):
+        """The port the API really listens on; the configured one before it starts."""
+        port = int(self.cfg.get("http_port", 8787))
+        server = getattr(self.svc, "http_server", None)
+        if server is not None:
+            with contextlib.suppress(AttributeError, IndexError, TypeError,
+                                     ValueError):
+                port = int(server.server_address[1])
+        return port
+
+    def _ai_instruction(self):
+        """The copyable agent text, read live: a token minted by Save is in
+        the config the moment apply_settings returns, never a stale "-".
+        """
+        return self.tr("settings.ai_instruction",
+                       endpoint=connect.endpoint(self._ai_actual_port()),
+                       token=str(self.cfg.get("http_token") or "") or "-",
+                       command=connect.mcp_command(INSTALL_DIR))
+
+    def _refresh_ai_block(self):
+        """After Save the notes and the port follow the live API state.
+
+        apply_settings may mint the token and the listener may have fallen
+        back to a free port; the block was captured when the tab was built,
+        so it is refreshed here instead of keeping "Key: -" and the ai_off
+        note after the API went on.
+        """
+        if not hasattr(self, "_ai_off_note"):
+            return
+        api_port = self._ai_actual_port()
+        api_url = connect.endpoint(api_port)
+        self._ai_http_note.configure(
+            text=self.tr("settings.note_http_api", port=api_port))
+        self._ai_endpoint_note.configure(
+            text=self.tr("settings.note_ai_endpoint", endpoint=api_url))
+        if bool(self.cfg.get("http_api")):
+            self._ai_off_note.grid_remove()
+        else:
+            self._ai_off_note.grid()
+        if str(self.cfg.get("http_token") or "").strip():
+            self._ai_no_key_note.grid_remove()
+        else:
+            self._ai_no_key_note.grid()
 
     def _scale(self, f, from_, to, resolution, var, command=None):
         return tk.Scale(f, from_=from_, to=to, resolution=resolution,
@@ -810,7 +856,13 @@ class SettingsWindow:
         c = self.cfg
         self._pane_heading(f, "tabs.model", "settings.sub_model")
         # -- tab: model & language --------------------------------------------
+        self._build_engine_block(f)
+        self._build_gigaam_block(f)
         self._head(f, self.tr("model.g"))
+        # The Whisper row, its folders and the revision updates below belong
+        # to files, the HTTP API and re-recognition; dictation follows the
+        # engine above, so none of them looks broken while GigaAM runs.
+        self._note(f, self.tr("model.scope_whisper"))
         self.v_model = tk.StringVar(value=str(c.get("model", "large-v3-turbo")))
         self._row(f, self.tr("model.choose"), self._opt(f, self.v_model, MODELS, width=16))
         self.model_desc = tk.Label(f, text="", font=("Segoe UI", 9),
@@ -855,9 +907,23 @@ class SettingsWindow:
         cur_l = str(c.get("language", "en"))
         cur_l_disp = next((d for d, cd in lang_pairs if cd == cur_l), cur_l)
         self.v_lang = tk.StringVar(value=cur_l_disp)
-        self._row(f, self.tr("settings.recog_lang"),
-            self._opt(f, self.v_lang, [d for d, _ in lang_pairs], width=16))
-        self._note(f, self.tr("settings.note_recog"))
+        # A menu, not an OptionMenu: an engine that cannot take a language
+        # keeps the entry visible and disabled with its reason (card-400).
+        self.lang_button = tk.Menubutton(
+            f, text=cur_l_disp, font=("Segoe UI", 10), fg=FG, bg=FIELD_BG,
+            activebackground="#2A2F38", activeforeground=FG, relief="flat",
+            highlightthickness=0, bd=0, anchor="w", width=20,
+            indicatoron=True, padx=self._px(6), pady=self._px(2),
+            cursor="hand2")
+        self.lang_menu = tk.Menu(self.lang_button, tearoff=0, bg=FIELD_BG,
+                                 fg=FG, activebackground=ACCENT,
+                                 activeforeground="white",
+                                 font=("Segoe UI", 10))
+        self.lang_button.configure(menu=self.lang_menu)
+        self._row(f, self.tr("settings.recog_lang"), self.lang_button)
+        self.lang_note = self._note(f, self.tr("settings.note_recog"))
+        self.v_lang.trace_add("write", lambda *a: self._sync_lang_button())
+        self._build_lang_menu()
         ui_pairs = [("auto", "auto")] + [
             (LANG_NAMES.get(x, x), x) for x in i18n.available_locales()]
         self._ui_by_name = dict(ui_pairs)
@@ -872,6 +938,269 @@ class SettingsWindow:
                                      justify="left", anchor="w")
         self._full(f, self.model_status)
         self._build_model_update_block(f)
+        self._refresh_dictation_rows(force=True)
+        self.win.after(700, self._poll_dictation_rows)
+
+
+    # -- dictation engine (card-400) -----------------------------------------
+    def _cfg_language(self):
+        """The language the config pins; the shared dictation/file language."""
+        return str(self.cfg.get("language") or "en")
+
+    def _engine_code(self):
+        """The engine the config pins; dictation follows it."""
+        return str(self.cfg.get("engine") or engine_catalog.DEFAULT_ENGINE)
+
+    def _engine_choices(self):
+        """(id, label, enabled) for the window; an unavailable one names why.
+
+        The service answers this for the tray (packages and their reason);
+        the window narrows it further by the pinned language, because a
+        switch to an engine that cannot take that language would be refused
+        at the load - the row says so before the click.
+        """
+        entries = []
+        svc = getattr(self, "svc", None)
+        getter = getattr(svc, "engine_choices", None)
+        if callable(getter):
+            try:
+                entries = [(str(i), str(label), bool(ok))
+                           for i, label, ok in getter()]
+            except Exception as e:  # noqa: BLE001 - the tab must still build
+                self.log.debug("Engine choices: %s", e)
+        if not entries:
+            for item in engine_catalog.ENGINES:
+                ok, reason = engine_catalog.probe(item.id)
+                label = self.tr(item.label_key)
+                if not ok:
+                    label += " \u2014 " + self.tr(reason)
+                entries.append((item.id, label, ok))
+        language = self._cfg_language()
+        out = []
+        for engine_id, label, enabled in entries:
+            if enabled and not engine_catalog.supports_language(engine_id,
+                                                                language):
+                enabled = False
+                label += " \u2014 " + self.tr("engine.reason.language")
+            out.append((engine_id, label, enabled))
+        return out
+
+    def _build_engine_block(self, f):
+        """The dictation engine row: the current one marked, the rest named."""
+        self._head(f, self.tr("settings.g_engine"))
+        self.v_engine = tk.StringVar(value=self._engine_code())
+        self.engine_box = tk.Frame(f, bg=BG)
+        self.engine_buttons = {}
+        for engine_id, label, enabled in self._engine_choices():
+            button = tk.Radiobutton(
+                self.engine_box, text=label, value=engine_id,
+                variable=self.v_engine, command=self._on_engine_pick, bg=BG,
+                fg=FG, activebackground=BG, activeforeground=FG,
+                selectcolor=FIELD_BG, disabledforeground=DIM,
+                highlightthickness=0, bd=0, anchor="w", justify="left",
+                wraplength=self._px(560), font=("Segoe UI", 10),
+                cursor="hand2", state="normal" if enabled else "disabled")
+            button.pack(anchor="w")
+            self.engine_buttons[engine_id] = button
+        self._full(f, self.engine_box)
+        self._note(f, self.tr("settings.note_engine"))
+        self._engine_drawn = self._engine_code()
+
+    def _on_engine_pick(self):
+        """A click on the engine row: the service loads it in its own thread."""
+        engine_id = str(self.v_engine.get() or "")
+        current = self._engine_code()
+        if not engine_id or engine_id == current:
+            return
+        svc = getattr(self, "svc", None)
+        setter = getattr(svc, "set_engine", None)
+        if not callable(setter):
+            self.v_engine.set(current)
+            return
+        try:
+            setter(engine_id)
+        except Exception as e:
+            self.log.exception("Engine switch request: %s", e)
+            self.v_engine.set(current)
+        else:
+            # The load may take minutes (the first GigaAM download): the mark
+            # follows the choice in flight until the service settles.
+            self._engine_pending = engine_id
+
+    def _gigaam_model_ids(self):
+        """The GigaAM checkpoints this product offers (``asr_gigaam.MODELS``)."""
+        try:
+            import asr_gigaam
+        except Exception as e:  # noqa: BLE001 - the tab still builds without it
+            self.log.debug("GigaAM checkpoints: %s", e)
+            return ["v4_rnnt", "v4_ctc"]
+        return [str(name) for name in asr_gigaam.MODELS]
+
+    def _gigaam_label(self, code):
+        """The localized label for a stored checkpoint id."""
+        for label, value in self._gigaam_by_name.items():
+            if value == code:
+                return label
+        if self._gigaam_by_name:
+            return next(iter(self._gigaam_by_name))
+        return str(code)
+
+    def _build_gigaam_block(self, f):
+        """The GigaAM checkpoint row: live only while dictation runs on GigaAM."""
+        self._head(f, self.tr("settings.gigaam_g"))
+        self._gigaam_by_name = {
+            self.tr("gigaam.model." + name): name
+            for name in self._gigaam_model_ids()
+        }
+        current = str(self.cfg.get("gigaam_model")
+                      or DEFAULTS["gigaam_model"])
+        self.v_gigaam = tk.StringVar(value=self._gigaam_label(current))
+        self.gigaam_menu = self._opt(f, self.v_gigaam,
+                                     list(self._gigaam_by_name), width=20)
+        self._row(f, self.tr("settings.gigaam_model"), self.gigaam_menu)
+        self._note(f, self.tr("settings.note_gigaam_model"))
+        # A disabled menu still receives Enter and Leave: the reason travels
+        # with the row instead of sitting in a note the person has to find.
+        self.gigaam_hint = Hint(self.gigaam_menu, self._px)
+        self._gigaam_drawn = current
+        self.v_gigaam.trace_add("write", self._on_gigaam_model_pick)
+        self._refresh_gigaam_row()
+
+    def _on_gigaam_model_pick(self, *_args):
+        """A changed checkpoint row: the service swaps the weights in background."""
+        if not hasattr(self, "v_gigaam"):
+            return
+        code = self._gigaam_by_name.get(self.v_gigaam.get(), "")
+        pinned = str(self.cfg.get("gigaam_model")
+                     or DEFAULTS["gigaam_model"])
+        if not code or code == pinned:
+            return   # a redraw of the current value, not a choice
+        svc = getattr(self, "svc", None)
+        setter = getattr(svc, "set_gigaam_model", None)
+        if not callable(setter):
+            self.v_gigaam.set(self._gigaam_label(pinned))
+            return
+        try:
+            setter(code)
+        except Exception as e:
+            self.log.exception("GigaAM model request: %s", e)
+            self.v_gigaam.set(self._gigaam_label(pinned))
+
+    def _refresh_gigaam_row(self):
+        """Availability and the shown value follow the engine and the config."""
+        if not hasattr(self, "gigaam_menu"):
+            return
+        on = self._engine_code() == engine_catalog.GIGAAM
+        try:
+            self.gigaam_menu.configure(state="normal" if on else "disabled")
+        except tk.TclError:
+            return
+        self.gigaam_hint.text = "" if on else self.tr("settings.gigaam_off")
+        pinned = str(self.cfg.get("gigaam_model")
+                     or DEFAULTS["gigaam_model"])
+        label = self._gigaam_label(pinned)
+        if self.v_gigaam.get() != label:
+            self.v_gigaam.set(label)
+
+    def _sync_lang_button(self):
+        """The menubutton shows the chosen language; the trace keeps it live."""
+        if not hasattr(self, "lang_button"):
+            return
+        with contextlib.suppress(tk.TclError):
+            self.lang_button.configure(text=self.v_lang.get())
+
+    def _lang_code(self):
+        """The language code the row means; an unknown label keeps the config's."""
+        return self._lang_by_name.get(self.v_lang.get(),
+                                      self.cfg.get("language", "en"))
+
+    def _build_lang_menu(self):
+        """Fill the language menu; an engine that cannot take one names why.
+
+        The pinned language is shared by dictation and file transcription, so
+        an engine narrower than ``LANGS`` narrows the list itself: the other
+        entries stay visible, disabled, with the reason beside them.
+        """
+        if not hasattr(self, "lang_menu"):
+            return
+        self.lang_menu.delete(0, "end")
+        engine = self._engine_code()
+        current = self._lang_code()
+        for code in LANGS:
+            display = LANG_NAMES.get(code, code)
+            if engine_catalog.supports_language(engine, code):
+                mark = "\u2022  " if code == current else ""
+                self.lang_menu.add_command(
+                    label=mark + display,
+                    command=lambda c=code: self._pick_language(c))
+            else:
+                self.lang_menu.add_command(
+                    label=display + " \u2014 " + self.tr("settings.lang_blocked"),
+                    state="disabled", foreground=DIM)
+
+    def _pick_language(self, code):
+        """A menu choice: only a language the engine can take reaches the row."""
+        if not engine_catalog.supports_language(self._engine_code(), code):
+            return
+        self.v_lang.set(LANG_NAMES.get(code, code))
+        self._build_lang_menu()
+
+    def _sync_lang_value(self):
+        """The row follows the config's language after a live engine switch."""
+        display = LANG_NAMES.get(self._cfg_language(), self._cfg_language())
+        if self.v_lang.get() != display:
+            self.v_lang.set(display)
+
+    def _refresh_dictation_rows(self, force=False):
+        """Redraw the engine, language and GigaAM rows after a live switch.
+
+        A switch runs in the service's own thread and may come from the tray
+        as well, so the window polls instead of waiting on its own click; the
+        open tab is never rebuilt, only its rows are reconfigured.
+        """
+        if not hasattr(self, "v_engine") or not hasattr(self, "lang_menu"):
+            return
+        engine = self._engine_code()
+        pending = str(getattr(self, "_engine_pending", "") or "")
+        svc = getattr(self, "svc", None)
+        if pending and str(getattr(svc, "state", "")) == STATE_LOADING:
+            engine = pending      # the load in flight, not a lie about it
+        else:
+            self._engine_pending = ""
+        changed = force or engine != getattr(self, "_engine_drawn", None)
+        self._engine_drawn = engine
+        if not changed:
+            self._refresh_gigaam_row()
+            return
+        if str(self.v_engine.get()) != engine:
+            self.v_engine.set(engine)
+        self._sync_lang_value()
+        for engine_id, label, enabled in self._engine_choices():
+            button = self.engine_buttons.get(engine_id)
+            if button is None:
+                continue
+            try:
+                button.configure(text=label,
+                                 state="normal" if enabled else "disabled")
+            except tk.TclError:
+                return
+        self._build_lang_menu()
+        if hasattr(self, "lang_note"):
+            narrow = engine == engine_catalog.GIGAAM
+            self.lang_note.configure(
+                text=self.tr("settings.note_lang_gigaam") if narrow
+                else self.tr("settings.note_recog"))
+        self._refresh_gigaam_row()
+
+    def _poll_dictation_rows(self):
+        """Follow a switch made here or in the tray without closing the tab."""
+        try:
+            if not self.win.winfo_exists():
+                return
+            self._refresh_dictation_rows()
+        except tk.TclError:
+            return
+        self.win.after(600, self._poll_dictation_rows)
 
 
     # -- model revision updates (card-273) -----------------------------------
@@ -1496,6 +1825,11 @@ class SettingsWindow:
         self._device_by_name = {default_label: ""}
         self._device_by_name.update({name: name for name in names})
         current = str(c.get("input_device", ""))
+        if current and current not in names:
+            # A saved device that is not present right now keeps its own
+            # entry: Save carries it over instead of erasing the choice to
+            # the system default, so reconnecting it restores the pick.
+            self._device_by_name[current] = current
         shown = next((disp for disp, val in self._device_by_name.items()
                       if val == current), default_label)
         self.v_device = tk.StringVar(value=shown)
@@ -1516,42 +1850,44 @@ class SettingsWindow:
         self._head(f, self.tr("settings.g_voice_forms"))
         self.v_http = tk.BooleanVar(value=bool(c.get("http_api", False)))
         self._bind(f, self.v_http, self.tr("settings.http_api"))
-        api_port = int(c.get("http_port", 8787))
-        server = getattr(self.svc, "http_server", None)
-        if server is not None:
-            with contextlib.suppress(AttributeError, IndexError, TypeError,
-                                     ValueError):
-                api_port = int(server.server_address[1])
-        self._note(f, self.tr("settings.note_http_api", port=api_port))
+        api_port = self._ai_actual_port()
+        self._ai_http_note = self._note(
+            f, self.tr("settings.note_http_api", port=api_port))
         self._head(f, self.tr("settings.g_ai"))
-        api_url = connect.endpoint(api_port)
-        self._note(f, self.tr("settings.note_ai_endpoint", endpoint=api_url))
+        self._ai_endpoint_note = self._note(
+            f, self.tr("settings.note_ai_endpoint",
+                       endpoint=connect.endpoint(api_port)))
         mcp_cmd = connect.mcp_command(INSTALL_DIR)
         self._note(f, self.tr("settings.note_ai_mcp", command=mcp_cmd))
-        if not bool(c.get("http_api", False)):
-            self._note(f, self.tr("settings.ai_off"))
-        token = str(c.get("http_token") or "")
-        if not token:
-            self._note(f, self.tr("settings.ai_no_key"))
+        # Both condition notes are always built so Save can show or hide them
+        # in place: the token is minted by apply_settings and the API switch
+        # can flip here, and a grid row empty of widgets takes no space.
+        self._ai_off_note = self._note(f, self.tr("settings.ai_off"))
+        self._ai_no_key_note = self._note(f, self.tr("settings.ai_no_key"))
+        if bool(c.get("http_api", False)):
+            self._ai_off_note.grid_remove()
+        if str(c.get("http_token") or "").strip():
+            self._ai_no_key_note.grid_remove()
         self.ai_status = tk.Label(f, text="", font=("Segoe UI", 9),
                                   fg="#9FE0A8", bg=BG, anchor="w")
         self._full(f, self.ai_status)
         for text_key, action in (
-            ("settings.copy_endpoint", lambda: self._copy_api(api_url)),
-            ("settings.copy_token", lambda: self._copy_api(token)),
+            ("settings.copy_endpoint",
+             lambda: self._copy_api(connect.endpoint(self._ai_actual_port()))),
+            ("settings.copy_token",
+             lambda: self._copy_api(str(self.cfg.get("http_token") or ""))),
         ):
             button = tk.Button(f, text=self.tr(text_key), command=action,
                                width=24, bg="#22262E", fg=FG, relief="flat",
                                activebackground="#2A2F38", cursor="hand2")
             self._full(f, button)
-        instruction = self.tr("settings.ai_instruction", endpoint=api_url,
-                              token=token or "-", command=mcp_cmd)
-        copy_ai = tk.Button(f, text=self.tr("settings.copy_ai"),
-                            command=lambda: self._copy_api(instruction),
-                            width=28, bg=ACCENT, fg="white", relief="flat",
-                            activebackground="#1B6EC2", activeforeground="white",
-                            font=("Segoe UI", 10, "bold"), cursor="hand2")
-        self._full(f, copy_ai)
+        self._ai_copy_button = tk.Button(
+            f, text=self.tr("settings.copy_ai"),
+            command=lambda: self._copy_api(self._ai_instruction()),
+            width=28, bg=ACCENT, fg="white", relief="flat",
+            activebackground="#1B6EC2", activeforeground="white",
+            font=("Segoe UI", 10, "bold"), cursor="hand2")
+        self._full(f, self._ai_copy_button)
         self._head(f, self.tr("settings.g_hook"))
         self.v_hook = tk.StringVar(value=str(c.get("hook_command", "")))
         self._row(f, self.tr("settings.hook_command"),
@@ -1706,6 +2042,7 @@ class SettingsWindow:
         self.v_quality.set(self._quality_label(d["quality_preset"]))
         self.v_lang.set(LANG_NAMES.get(d["language"], d["language"]))
         self.v_ui.set("auto")
+        self.v_text_rules.set(d["text_rules"])
         self.v_paste.set(d["paste_method"])
         self.v_restore.set(d["restore_clipboard"])
         self.v_confirm.set(d["confirm_focus_change"])
@@ -1717,6 +2054,7 @@ class SettingsWindow:
         self.v_hotkey.set(d["hotkey"])
         self.v_device.set(self._device_default)
         self.v_autostart.set(d["autostart"])
+        self.v_http.set(d["http_api"])
         self.v_upd.set(d["update_check"])
         self.v_upd_auto.set(d["auto_update"] == "auto")
         self.v_upd_h.set(d["update_interval_h"])
@@ -1801,9 +2139,13 @@ class SettingsWindow:
         if not 0 <= index < len(self._suggestions):
             return
         row = self._suggestions[index]
-        if not dictlearn.add_pair(self.cfg, None, row["from"], row["to"]):
+        # The pair joins the window draft only: the live config stays as it
+        # was until Save, and unsaved dictionary edits are the merge base.
+        draft = dict(self.cfg)
+        draft["dictionary"] = self.dictionary
+        if not dictlearn.add_pair(draft, None, row["from"], row["to"]):
             return
-        self.dictionary = dictionary.normalize(self.cfg.get("dictionary"))
+        self.dictionary = draft["dictionary"]
         self._refresh_dictionary()
         self._refresh_suggestions()
         self.dic_status.configure(text=self.tr(
@@ -2389,11 +2731,16 @@ class SettingsWindow:
         picked = self._selected_history()
         if not picked:
             return
+        # The dialog edits the window draft, not the live config: nothing is
+        # persisted until Save, and unsaved dictionary edits survive the add.
+        draft = dict(self.cfg)
+        draft["dictionary"] = self.dictionary
         added = dictlearn.pair_dialog(
-            self.win, self.tr, str(picked[1].get("text") or ""), self.cfg)
+            self.win, self.tr, str(picked[1].get("text") or ""), draft,
+            save=lambda: None)
         if not added:
             return
-        self.dictionary = dictionary.normalize(self.cfg.get("dictionary"))
+        self.dictionary = draft["dictionary"]
         self._refresh_dictionary()
         self._refresh_suggestions()
         self.his_status.configure(text=self.tr("history.dictionary_added"))
@@ -2403,11 +2750,26 @@ class SettingsWindow:
         if not indexes:
             self.his_status.configure(text=self.tr("history.select_first"))
             return
-        for index in sorted(indexes, reverse=True):
-            self.svc.history_delete(index)
+        failed = 0
+        for index in indexes:
+            record = self._history_items[index]
+            try:
+                stamp = float(record.get("ts") or 0.0)
+            except (TypeError, ValueError):
+                stamp = None
+            if not self.svc.history_delete(stamp):
+                failed += 1
         self._refresh_history()
-        text = (self.tr("history.deleted") if len(indexes) == 1
-                else self.tr("history.deleted_many", n=len(indexes)))
+        removed = len(indexes) - failed
+        if removed == 0:
+            text = self.tr("history.delete_failed")
+        elif failed:
+            text = self.tr("history.deleted_partial",
+                           n=removed, failed=failed)
+        elif removed == 1:
+            text = self.tr("history.deleted")
+        else:
+            text = self.tr("history.deleted_many", n=removed)
         self.his_status.configure(text=text)
 
     def _clear_history(self):
@@ -2415,9 +2777,10 @@ class SettingsWindow:
                                    self.tr("history.clear_question"),
                                    parent=self.win):
             return
-        self.svc.history_clear()
+        ok = self.svc.history_clear()
         self._refresh_history()
-        self.his_status.configure(text=self.tr("history.cleared"))
+        self.his_status.configure(
+            text=self.tr("history.cleared" if ok else "history.clear_failed"))
 
     def _select_all_history(self, _event=None):
         rows = self.his_tree.get_children()
@@ -2546,6 +2909,9 @@ class SettingsWindow:
             self.svc.history_clear()
         # The window stays open: the confirmation is visible right here.
         self.save_status.configure(text=self.tr("settings.saved"))
+        self._refresh_ai_block()
+        # A saved language decides which engines the rows may offer.
+        self._refresh_dictation_rows(force=True)
         if model_changed:
             progress = {"phase": "download", "name": new_model}
             self.model_status.configure(text=phase_text(self.tr, progress))

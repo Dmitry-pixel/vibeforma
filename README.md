@@ -32,13 +32,13 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.12** closes the second audit wave: the local file API streams uploads and answers every error path, a take is stopped once, a chunk rejected during stop still reaches the words, insertion cannot land in a foreign window, a failed model check no longer says "up to date", a hand-edited config cannot crash the app, and the dictionary, text rules, updates, installer, tray and MCP tool each keep their promise. See [What's new](#whats-new-in-0512).
+> **VibeForma 0.5.13** adds GigaAM as a second dictation engine for Russian and English: it ships with the install, torch comes with a separate installer step, the engine and its model are chosen in settings and in the tray, and switching back to Whisper is always one click. Every take now leaves a `Take timeline:` line in the log, with a stall line and a stack dump when a phrase takes longer than 15 s, and the third and fourth audit waves close 48 findings across 17 cards — in the hotkey, the service, updates, the local and MCP API, snippets, autostart, the panel and the docstrings, and in history, file jobs, WAV uploads, the uninstaller, reinstall and diagnostics, the setup wizard, settings and the READMEs. See [What's new](#whats-new-in-0513).
 
 ## What is VibeForma
 
 VibeForma is a local voice dictation and file transcription app for Windows. Put the cursor where the text should go, press `Ctrl+Alt+Space`, speak, and the recognized text appears in the window you were working in — an editor, a browser, a chat, an IDE, a terminal.
 
-Recognition runs on your machine through [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The model understands about 99 languages; the interface and the pinned recognition language ship in English and Russian. Nothing is sent to a cloud account. The network is used once to download the model, and later only for optional update checks.
+Recognition runs on your machine through [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The model understands about 99 languages; the interface and the pinned recognition language ship in English and Russian. Since 0.5.13 dictation can also run on [GigaAM](https://github.com/salute-developers/GigaAM) v4, a Russian and English speech model that ships with the install and works on the CPU: choose the engine in settings or the tray, and Whisper keeps handling files and the local API. Nothing is sent to a cloud account. The network is used once to download the model, and later only for optional update checks.
 
 The same engine also transcribes audio and video files, including whole folders, into TXT, JSON, SRT or VTT with timestamps. Dictation and file jobs share one local queue, one language setting and one privacy model.
 
@@ -47,8 +47,8 @@ The same engine also transcribes audio and video files, including whole folders,
 | | |
 | --- | --- |
 | Platform | Windows 10/11 x64, ARM64 supported |
-| Recognition | local faster-whisper; CUDA float16 or CPU int8 |
-| Models | large-v3, large-v3-turbo, medium, small — switch without restart; saved local CT2 folders with add/use/remove and return to the built-in |
+| Recognition | local faster-whisper; CUDA float16 or CPU int8; a second dictation engine, GigaAM v4 (ru/en, CPU or CUDA), switched in settings or the tray |
+| Models | Whisper: large-v3, large-v3-turbo, medium, small — switch without restart; saved local CT2 folders with add/use/remove and return to the built-in. GigaAM: v4_rnnt (more accurate) or v4_ctc (faster), weights 464 MB on first use |
 | Dictation | global hotkey, toggle or hold-to-talk, VAD auto-stop, continuous mode without the 120 s cut, `Esc` to cancel; Normal / Accurate / Fast quality presets |
 | System audio | live subtitles of the default output in the panel, and the take recorded as a WAV with TXT and SRT beside it; nothing inserted |
 | Languages | pinned recognition, 26 menu codes, ~99 model languages, a punctuation preset for every menu code; English/Russian UI |
@@ -57,6 +57,14 @@ The same engine also transcribes audio and video files, including whole folders,
 | Integrations | CLI, MCP server for AI agents, local HTTP API on `127.0.0.1`, OpenAI-compatible endpoint, job API, stdin hook |
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
+
+## What's new in 0.5.13
+
+- **GigaAM is a second dictation engine.** Set `engine` to `gigaam` in settings (**Model & language** → **Dictation engine**) or in the tray's **Engine** submenu, and dictation runs on GigaAM v4 instead of Whisper. It understands Russian and English only, so the recognition language menu keeps those two and names the reason on the others; a language outside them rolls back to Whisper with a notice. GigaAM carries two models — `v4_rnnt` (more accurate) and `v4_ctc` (faster) — chosen on the same tab. The weights are 464 MB and are downloaded the first time the engine loads into `models\gigaam`, from the vendor's CDN, without a progress bar; after that the engine loads offline. Files, the local HTTP API, history re-recognition and the model manager keep using Whisper, so both models stay in memory (about 0.5 GB more). GigaAM segments carry no confidence or silence probability, so its doubtful words are never flagged for review. On the reference CPU a 12.5 s phrase took 0.92 s (RTF 0.074) with every word correct and a 10 s live tail 0.77 s.
+- **GigaAM ships with the install, and torch comes with it.** The package itself is vendored (13 modules, MIT) and imports without pip; its wheels — torch and torchaudio `2.15.0+cpu` / `2.11.1+cpu` with their dependencies — are installed by a separate step of the installer, from pinned and hashed requirements, taking about 1.6 GB on disk. The step reruns with an update and with a rollback. torch 2.15 has no wheel for Python 3.10, so on a `.venv` below 3.11 the step is skipped with its own line in `install.log` and everything else installs as before; a failed step never fails the install — the reason is written and dictation stays on Whisper, with the tray item naming it.
+- **A take timeline in the log, and a stall report.** Every dictation that reaches the final pass writes one `Take timeline:` line into `service.log`: the seconds of the recording and of the tail, how long a chunk waited in the queue and for the model lock, the time to the first segment, decode, language and post-processing seconds, the stop-to-ready total and its RTF, the process CPU time, and one group per final pass with its segments, characters and seconds. A take longer than 15 s also writes a `Take stall:` line with the chunk queue, the model lock, the power source and the GPU memory, and dumps every thread's stack into the same log. Nothing in it carries the dictated text, your terms or window titles.
+- **The panel's caption keeps counting past the 96 % cap.** The progress number is an estimate; when the drawn value reaches the cap, the caption switches from "recognizing" to the same words with growing seconds, so a frozen number is no longer the only sign that a phrase is still being decoded.
+- **The third and fourth audit waves, 48 findings across 17 cards.** The third wave (cards 377–384) closes 17: injected keys no longer start or close a hold-to-talk take; re-recognition of the last dictation is refused during an update; a non-numeric `update_interval_h` falls back to 2 h instead of killing the check; a failed restart after a successful install says "installed but not restarted"; the local API refuses a foreign `Host`, follows `file_word_timestamps` when the field is missing, accepts `verbose_json` in any case, and the MCP tool reads `"false"` as false; a snippet is no longer coloured by a term without a replacement, the import status counts what was added, and a failed export says so and never truncates the old file; autostart runs in the background and survives an apostrophe in the path; the panel's speech dot follows the live VAD; and the docstrings name the real network contacts instead of a masking the product does not do. The fourth wave (cards 389–397) closes 31: a history entry is deleted by its timestamp and a failed write or erase is named as failed; a cancelled file job stays cancelled, leaves no temp copy and no stray text, reports the engine model, and refuses a non-local trusted source; an unusable WAV sample rate is refused before allocation and `/transcribe` answers 400; the uninstaller finds its own Settings > Apps entry, removes its own files only after a clean pass, refuses while the service is alive, and the batch survives a cancel; a reinstall over a `--keep-data` folder works and a packaged doctor writes to `%TEMP%`; the wizard records a one-letter hotkey, tests the microphone off the UI thread and mirrors the panel's level gain; Reset restores `text_rules` and `http_api`, a dictionary pair waits for Save, a missing device is kept, the AI block shows the minted key and the real port after a save, `location.json` carries the live pipe, a failed model switch returns to idle, and both READMEs now describe the panel draft, the Hugging Face revision check, the shim layout and every media format.
 
 ## What's new in 0.5.12
 
@@ -68,35 +76,6 @@ The same engine also transcribes audio and video files, including whole folders,
 - **A hand-edited config cannot crash the app.** Config saves are serialized and use a unique temp name, a locale that is not an object of strings falls back to English, take limits written as strings are coerced, an unusable hotkey rolls back to the default with a log line, a hook command with an unbalanced quote returns False with a status line, the pipe returns exactly one line per read, and a live idle service keeps its status file fresh.
 - **The dictionary and the text rules keep what the person confirmed.** The corrections store evicts its oldest pair instead of dropping the new one, a confirmed pair replaces the old entry, a profile term without a replacement inherits the global one, dictionary matches are NFC-normalized and attributed by the matcher, snippets over the limits are refused instead of cut, a dot inside a two-letter abbreviation ("i.e.", "e.g.") no longer starts a sentence, and the last list item keeps its mark.
 - **Tray submenus open, and the MCP transcribe tool writes no file.** The three tray items now carry a `Menu`, so pystray draws the submenus; the MCP tool takes its text from the job result, so a second run over the same source cannot fail on an existing sidecar.
-
-## What's new in 0.5.11
-
-- **A cancelled take keeps its words to itself.** Cancelling a long continuous dictation left the background chunk recognizer draining its queue, and its finished pieces went into the common state: the next take could paste words from the cancelled phrase. Each take now owns its chunks; a cancelled take's worker writes only into its own registers, the panel's live text is updated only by the take being recorded, and the backpressure answer goes to the recorder that produced the piece.
-- **The MCP server never sends the local token through a proxy.** With `HTTP_PROXY` or a registry proxy set, the loopback request could leave the host through that proxy with the API token in a header. The opener now uses an empty proxy handler, so the request always goes straight to `127.0.0.1`; a regression test sets an unreachable proxy and still gets a 200 from the local stand.
-- **Private mode hides the dictation draft.** With the eye on, the panel used to show the recognized draft anyway: only the live partial was replaced by the privacy hint. The draft is now drawn through the privacy check both when it appears and when the eye is toggled, and the text comes back when private mode goes off.
-- **Settings, the setup assistant and diagnostics open with the panel off.** With `hud: false`, the tray items wrote flags that only the HUD could read, so the windows never opened and the panel could not be brought back. The first such request now starts the panel on demand, once.
-- **The journal keeps no dictated text on a repetition flag.** The repetition guard's flag reason included the first 60 characters of the phrase, so a repeated phrase left dictated text in the log while the README promised the log holds none. The reason now carries the compression ratio and the text length only.
-
-## What's new in 0.5.10
-
-- **The recording cues are heard on every take.** The cue used to play before the capture stream opened; on many devices that opening cut the 160 ms tone to a 40 ms click, so the start and stop beeps seemed to fire at random — about one take in five to ten. The start cue now plays after the microphone stream is open and the device has settled, both cues run on a dedicated player thread so the hotkey never waits on the output device, and a playback that fails is written to the log, with the old beep kept as the fallback. The checkboxes and their defaults are unchanged.
-
-## What's new in 0.5.9
-
-- **The recording cues are audible.** The start and stop checkboxes on the Recording tab were on by default but silent on laptops: the cue used `winsound.Beep`, which drives the PC speaker rather than the sound card. The cues are now short two-note WAVs played through the default output device — rising for the start, falling for the stop — so they are heard in speakers and headphones; when playback is unavailable the old beep remains as a fallback. The checkboxes and their default are unchanged.
-- **Invented subtitle credits are cut.** The stop list now knows the "thanks for the subtitles <name>" family and close credits in Russian and English — "captions by", "subtitles provided by", the feminine forms and the translation variants. The tail guard cuts such a line together with the name and everything after it when the VAD, the word duration and the tempo do not support speech; a phrase really said aloud keeps its place.
-
-## What's new in 0.5.8
-
-- **A long take keeps the words before an invented ending.** The 0.5.7 guard read only the take's last 20 words and then used the phrase's position in that window as its position in the whole take. On a take longer than 20 words the cut started up to a window too early, so real words before the invented line disappeared with it. The position is now carried from the window back into the take; a 25-word regression take keeps every word before the phrase. Short takes and the rule that keeps a spoken phrase are unchanged.
-
-## What's new in 0.5.7
-
-- **An invented ending hidden in speech is cut too.** The first audio-grounded guard read only the last segment and kept a stop phrase whenever its words overlapped detected speech. A short take where the model continues itself packs the invented line into the same speech, so the phrase could still be pasted. The guard now reads the take's words as one stream across segments and cuts from the phrase's first word through the end: a phrase split between segments, a phrase before a final punctuation-only segment, and a text-only take in silence are cut. A phrase is kept only when the VAD hears speech under the tail, its own words last a plausible time each, and the take is not denser than a person can speak. The cut is logged with the phrase and its time span, never the dictated text.
-
-## What's new in 0.5.6
-
-- **No invented ending.** Whisper sometimes appends a boilerplate line it never heard — most visibly a "to be continued" line — after the last word of a take, and the stop-list alone could not remove it without risking a phrase you actually said. The final dictation pass now reads the take's audio through the VAD: a trailing stop phrase whose words overlap less than 0.15 s of detected speech is cut together with everything after its first word, in the text, the word list and the subtitles. A phrase you really said keeps its place; a take without word timestamps or with a failing VAD is left as it is. The cut is written to the log with the phrase and its time span, never the dictated text. Partial previews and file transcription are unchanged.
 
 ## Quick start
 
@@ -133,11 +112,12 @@ The bootstrap installs released builds only: when no release zip can be download
 | Area | What VibeForma does |
 | --- | --- |
 | Dictation | `Ctrl+Alt+Space` (remappable) starts a take; the phrase closes on a pause of silence, on the second keypress, or on release in hold-to-talk mode. Continuous mode is on by default, so a long take is cut at pauses and at 30 s with a carried tail and the 120 s limit no longer interrupts speech; the text is inserted once. `Esc` cancels. |
-| Insertion | The text goes to the window that had focus when you pressed the hotkey. If the window changed, the text stays in the clipboard with a tray notification instead of being pasted into a stranger. The paste waits for the hotkey to come up, so a held combo never turns Shift+Insert into a dead shortcut. |
+| Insertion | The text goes to the window that had focus when you pressed the hotkey. If the window changed, the text waits in the panel draft with its Edit, Copy, Insert and Cancel actions instead of being pasted into a stranger; turn off the focus check in settings and it goes to the clipboard with a tray notice instead. The paste waits for the hotkey to come up, so a held combo never turns Shift+Insert into a dead shortcut. |
 | Clipboard care | Layout-independent Shift+Insert; the previous clipboard is restored after 1 s if you have not copied something new; dictated text is excluded from Windows clipboard history and cloud sync. |
 | Monitoring panel | Microphone level, a take clock (countdown or elapsed), VAD indicator, streaming text near-real-time, a privacy mode, a microphone button, history arrows and draft actions (Edit, Copy, Insert, Cancel). A doubtful phrase waits in the draft with uncertain words highlighted and offers **Recognize more precisely** / **Restore previous**; a language hint appears when another language leads; a system-audio take shows its last phrases as live subtitles and records the take to a WAV with TXT and SRT beside it. |
 | System audio | Records the default output through WASAPI loopback (Bluetooth, USB, HDMI). The take runs without auto-stop on silence and without the 120 s cut, shows the last phrases as live subtitles, and is written to a 16-bit / 16 kHz mono WAV with TXT and SRT queued beside it on stop (default `Documents\VibeForma\Recordings`, a date subfolder); the path is shown on the panel, in the tray and in the HUD. Nothing goes to the active window, the draft or the dictation history; the same hotkey stops it, a 30 s buffer keeps memory flat, and an unavailable loopback or folder shows a clear error. Limits: over 6 h or 4 GB the take keeps its WAV but gets no transcript; `Esc` and exit close the WAV without queueing it. |
 | Models | large-v3, large-v3-turbo, medium and small; a choice dialog at install; switch in settings or the tray without a restart; a failed download rolls back; `model` also accepts a folder with a converted CT2 model, loaded offline and checked before use; the Model tab keeps a list of local folders with add / use / remove / return to the built-in, and a user folder is never deleted on a switch. |
+| Dictation engine | Whisper (the default) or GigaAM v4 for Russian and English, switched in settings or the tray's **Engine** submenu; the current engine is marked and an unavailable one names its reason; GigaAM offers `v4_rnnt` (more accurate) and `v4_ctc` (faster), limits the recognition language to `ru` and `en`, and downloads its 464 MB weights on first use; files, the local API, history re-recognition and the model manager stay on Whisper. |
 | Recognition quality | Normal (recommended) — beam 5 with the 0.0 → 0.2 fallback; Accurate — beam 10 at temperature 0; Fast — beam 1 at temperature 0. The `quality_preset` choice applies to the next final dictation pass without a restart; file transcription and live subtitles keep their own settings. |
 | Languages | Recognition is pinned exactly — no auto-guessing; 26 language codes in the menu, about 99 languages in the model; every language is written in its own script; a punctuation preset covers every menu language, and a hint says "looks like X, Y is pinned" when another language leads. |
 | Dictionary | Terms go into `hotwords` on every 30-second window, in their target form and by correction frequency; replacements apply to the recognized text (case-insensitive, the longest term wins); JSON import/export and a preview; **Application profiles** give one window its own terms, merged over the global ones. |
@@ -175,7 +155,7 @@ This is not a rating and not advertising. The snapshot date is **23 November 202
 
 | Product | Type | Platforms | Local recognition | Dictation | File transcription | Russian UI / docs | Price / source |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **VibeForma** | local dictation and file transcription | Windows 10/11 | Yes, faster-whisper | Yes | Yes — files and folder batches | Yes / Yes | Free, MIT |
+| **VibeForma** | local dictation and file transcription | Windows 10/11 | Yes, faster-whisper and GigaAM | Yes | Yes — files and folder batches | Yes / Yes | Free, MIT |
 | Handy | local dictation | Windows, macOS, Linux | Yes, Whisper | Yes | n/v | n/v / n/v | Free, open source |
 | Buzz | local transcription | Windows, macOS, Linux | Yes, Whisper | No | Yes | n/v / n/v | Free, open source |
 | Whispering | local or connected transcription | Windows, macOS, Linux | Yes or a provider | Yes | Yes | n/v / n/v | Free, open source |
@@ -188,7 +168,7 @@ Legend: **n/v** means no public confirmation was found in the listed sources at 
 ### Where VibeForma is stronger
 
 - **Windows-first.** Insertion into the window that was active at the hotkey, clipboard restoration, exclusion from Windows clipboard history and cloud sync, DPI-aware windows, a tray icon and a Settings > Apps entry. System audio comes through its WASAPI loopback, can be read as live subtitles, and is recorded to a WAV with TXT and SRT beside it.
-- **Russian as a first-class language.** A pinned recognition language, endonyms in the menu, a punctuation preset for all 26 menu languages, a language hint when another language leads, a Russian interface and Russian documentation — not a translated help page bolted onto an English product.
+- **Russian as a first-class language.** A pinned recognition language, endonyms in the menu, a punctuation preset for all 26 menu languages, a language hint when another language leads, a Russian interface and Russian documentation — not a translated help page bolted onto an English product. Since 0.5.13 dictation can also run on GigaAM v4, a Russian speech model that works on the CPU with no CUDA at all.
 - **A local API, a CLI, a hook and an MCP server without a cloud account.** The API listens on `127.0.0.1` only and requires a token; `location.json` publishes the actual port; the CLI talks to the running service over a named pipe; `hook_command` passes the text on stdin without a shell; the MCP server hands an agent the same transcriber over stdio without opening a port. Agents get the engine's own contract — prompt, word timestamps, a clip range, segment confidence and words with probabilities.
 - **Your own archive.** Dictionary, snippets, application profiles, history and statistics live in files next to `config.json`. History is opt-in and stores text; with `history_audio` it also keeps the take's WAV, the tray can re-recognize the last one, and the history window can re-recognize one saved entry; statistics store only numbers. Nothing is uploaded.
 - **Local files and folders.** Audio and video are transcribed on the same engine, with timestamps and four output formats; SRT and VTT cues follow sentences, a long file's blocks carry context, a batched segment that fails a threshold is retried, invented phrases are filtered, and `model` can point at a converted CT2 folder. No upload, no queue in someone else's cloud.
@@ -203,6 +183,7 @@ Legend: **n/v** means no public confirmation was found in the listed sources at 
 - **A long take can lose its buffered audio.** If recognition falls behind and does not take a chunk (for example on a very slow machine during a long continuous take), the engine drops the buffered audio at 240 s and writes a warning to the log instead of growing memory without bound; that piece is not transcribed.
 - **System audio recordings have limits.** A take longer than 6 hours or larger than 4 GB keeps its WAV but gets no TXT or SRT, and `Esc` or exit closes the WAV without queueing the transcript. On music the live filter drops only short stop phrases and repeated loops, so other invented text can still reach the panel.
 - **Punctuation is the Whisper model's.** There is no separate punctuation model: Silero text enhancement is not included because its license is non-commercial, the dependency and model add about 219 MB, and Russian quality was not confirmed (ADR 0001). Numbers come from the optional cleanup, filler words and capitals from its rules.
+- **GigaAM covers Russian and English only, and only dictation.** Its two models understand `ru` and `en`; a fixed language outside them rolls back to Whisper. Files, the local HTTP API, history re-recognition and the model manager keep Whisper, so switching to GigaAM keeps both models in memory (about 0.5 GB more) and never speeds up a file job. Its segments carry no confidence or silence probability, so its doubtful words are not flagged for review, and its 464 MB weights download without a progress bar the first time the engine loads. The installer step needs Python 3.11+ on the venv and about 1.6 GB of disk; below 3.11 the engine is simply not installed.
 - **Two interface languages.** English and Russian. Commercial help centers cover many more.
 - **No meetings, summaries, teams or billing.** Superwhisper, Wispr Flow and Descript cover scenarios VibeForma does not.
 - **No cloud models.** Everything runs on the local machine, so a very weak CPU or GPU means slower recognition; cloud products offload that cost.
@@ -237,7 +218,7 @@ VibeForma is listed in **Settings > Apps** (per user, no admin rights). Uninstal
 
 ## Install
 
-Windows 10/11, Python 3.10–3.14 (3.12+ recommended). With an NVIDIA GPU the recognition is fast (CUDA float16); without one the installer falls back to CPU (int8) and preselects the `small` model.
+Windows 10/11, Python 3.10–3.14 (3.12+ recommended). With an NVIDIA GPU the recognition is fast (CUDA float16); without one the installer falls back to CPU (int8) and preselects the `small` model. The optional GigaAM engine needs Python 3.11 or newer on the install's `.venv` (torch 2.15 ships no 3.10 wheel) and about 1.6 GB of disk for torch and its dependencies; on a 3.10 venv the installer skips that step with a line in the log and dictation stays on Whisper.
 
 **One command (PowerShell, Windows 10+):**
 
@@ -263,7 +244,7 @@ cd vibeforma
 install.cmd
 ```
 
-The installer: copies `app/` to `%LOCALAPPDATA%\VibeForma` → creates a `.venv` → installs dependencies → downloads the model (the only network step; skipped if the model is already in the shared Hugging Face cache) → writes `config.json` → creates shortcuts (desktop, Start menu and startup, branded icon) → records the product in Settings > Apps → starts the service.
+The installer: copies `app/` to `%LOCALAPPDATA%\VibeForma` → creates a `.venv` → installs dependencies → installs the GigaAM wheels (torch and torchaudio from the CPU index; skipped with a log line below Python 3.11, and a failure leaves Whisper in place) → downloads the model (the only network step; skipped if the model is already in the shared Hugging Face cache) → writes `config.json` → creates shortcuts (desktop, Start menu and startup, branded icon) → records the product in Settings > Apps → starts the service.
 
 Base dependencies only come from `app/requirements.txt`; the CUDA wheels (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`) are installed from `app/requirements-cuda.txt` only when CUDA is detected — a CPU install never downloads them. On CPU the dialog preselects the `small` model and `config.json` gets `device: "cpu"`, `compute_type: "int8"`; an existing config that still says `cuda` on a machine without CUDA is corrected (a console question on an interactive run, silence plus a log line when unattended). The recognition language preselects your Windows locale (`ru` on Russian Windows), `en` when the locale has no matching code; change it in the dialog or with `--language`.
 
@@ -309,6 +290,10 @@ Measured on the 12.5 s test phrase (CUDA float16, best of 3):
 
 On short phrases the real turbo speedup is below the vendor's 4–8× (a larger share of non-scaling stages); the gap widens on longer audio.
 
+**GigaAM — the second dictation engine.** Choose it in **Model & language** → **Dictation engine** or in the tray's **Engine** submenu; `engine` in `config.json` takes `whisper` or `gigaam`, and `gigaam_model` takes `v4_rnnt` or `v4_ctc`. GigaAM understands Russian and English only: while it is the engine, the recognition language menu offers `ru` and `en` and names the reason on the others. The package ships with the install and needs no pip; its weights (464 MB per model) are downloaded on the first load into `%LOCALAPPDATA%\VibeForma\models\gigaam` and stay there, so later loads are offline. Files, the local HTTP API, history re-recognition and the model manager keep using Whisper, so both models stay in memory. On the reference CPU a 12.5 s phrase took 0.92 s (RTF 0.074) with every word correct, a 10 s live tail 0.77 s, and a warm load 5.45 s.
+
+**GigaAM's dependencies.** torch and torchaudio `2.15.0+cpu` / `2.11.1+cpu` and the package's own dependencies come from `app/requirements-gigaam.txt` by a separate installer step that reads the CPU index, because the `+cpu` wheels are not on PyPI. The step needs Python 3.11 or newer on the venv and about 1.6 GB of disk; a step that fails or is skipped leaves Whisper working and the tray names the reason.
+
 ## Languages
 
 - **Recognition**: pinned exactly — the model recognizes exactly the chosen language (default `en`; the installer preselects your Windows locale); switch in the tray or settings. No auto-detection: what you set is what is recognized. A punctuation preset exists for every one of the 26 menu languages, each written in its own script; personal terms go to `config.json → "hotwords"` and reach every 30-second window. When the pinned language looks unlikely and another language leads, the panel says "looks like X, Y is pinned" without changing the setting.
@@ -324,7 +309,7 @@ On short phrases the real turbo speedup is below the vendor's 4–8× (a larger 
 
 ## Privacy
 
-- Recording and recognition are local processes. Network contacts: the first model download at install; and if auto-update is on (the default), a small check of `api.github.com` every 2 h — the interval is configurable and the check can be switched off in settings. The release zip downloads only when a newer version exists. Nothing else leaves the machine.
+- Recording and recognition are local processes. Network contacts: the first model download at install (models come from Hugging Face); the GigaAM weights download (464 MB from the vendor's CDN) the first time the GigaAM engine loads, and only then; if auto-update is on (the default), a small check of `api.github.com` every 2 h; and if model update checks are on (the default), a small check of `huggingface.co` every 24 h compares the revisions of the installed models with their repositories — a newer revision is offered, never downloaded without agreement. Both intervals are configurable and both checks can be switched off in settings. The release zip downloads only when a newer version exists. Nothing else leaves the machine.
 - Logs live in the local `logs\` folder with rotation. No telemetry, no accounts, no tokens. The log holds no dictated text and no window titles; `log_window_titles: true` in `config.json` adds the title of the paste target if you need it for a diagnosis.
 - History is opt-in and stays in the data folder; `history_audio` is a second opt-in and keeps the take's WAV only there, under a 200 MiB cap, deleted with the record. System-audio takes are written to the recordings folder (or `system_recordings_dir`), never to the history; the path is shown while the take runs.
 - On Windows 10+ the dictated text is marked as excluded from the clipboard history and cloud sync. The monitoring panel has a privacy mode (the eye button): the text is hidden, the mic level stays, and the status line disappears 30 s after it was set.
@@ -332,7 +317,7 @@ On short phrases the real turbo speedup is below the vendor's 4–8× (a larger 
 ## What stays on disk
 
 - `config.json` — your settings and `hotwords` (the terms you typed there);
-- `models\` — downloaded Whisper models;
+- `models\` — downloaded Whisper models and, once the GigaAM engine has loaded, its weights under `models\gigaam`;
 - `logs\` — the service log (five rotated files, 1 MB each), no dictated text and no window titles by default;
 - `history.jsonl` — only with history on: the last 100 dictations (text, application, direction);
 - `history_audio\` — only with `history` and `history_audio` on: a WAV of each dictation, under a 200 MiB cap, deleted with its record, the history or the option;
@@ -377,7 +362,7 @@ The server reads `location.json` for the actual port and `config.json` for the t
 
 ## File transcription
 
-Audio and video files go through the same engine as dictation: mp4, mkv, mov, webm, mp3, wav, m4a. PyAV decodes them (the dependency faster-whisper already brings), so no external ffmpeg is needed. The output is text with timestamps in TXT, JSON, SRT or VTT. With word timestamps on, SRT and VTT cues are cut by sentences: a sentence end or a pause of 0.6 s or longer closes a cue, a shorter pause glues words across engine windows and 600 s blocks; without word timestamps the engine segments stand. TXT and JSON keep their contract.
+Audio and video files go through the same engine as dictation: mp4, mkv, mov, webm, mp3, wav, m4a, m4b, ogg, flac. PyAV decodes them (the dependency faster-whisper already brings), so no external ffmpeg is needed. The output is text with timestamps in TXT, JSON, SRT or VTT. With word timestamps on, SRT and VTT cues are cut by sentences: a sentence end or a pause of 0.6 s or longer closes a cue, a shorter pause glues words across engine windows and 600 s blocks; without word timestamps the engine segments stand. TXT and JSON keep their contract.
 
 Invented text is filtered: a stop list of typical ru and en false phrases, a 2.0 s silence threshold with word timestamps and a compression-ratio guard drop a segment on silence or music when `no_speech_prob` is at least 0.6; a loop the engine still reads as speech stays and is flagged. A file with word timestamps no longer fails on faster-whisper's `find_alignment` bug: the block is retried without word timestamps and the retry is logged.
 
@@ -470,9 +455,14 @@ The hook is opt-in and off while `"hook_command"` is empty. Set it in settings �
 
 ```
 app/
-  main.py              service: states, hotkey, record/recognize threads, selftest
+  main.py              entry shim: re-exports the vibeforma package used by tests, installer, updater
+  vibeforma/           the service: app.py (startup, CLI), service.py (states, hotkey, record/recognize threads), updates.py, model_updates.py, http_api.py, pipe.py, selftest.py
   audio.py             16 kHz capture, level, Silero VAD, partial transcribes
   asr.py               faster-whisper: offline-first loading, transcription, model swap
+  asr_gigaam.py        GigaAM dictation engine: temp WAV 16 kHz, windows up to 30 s, fp16 on CUDA only
+  engine_catalog.py    dictation engines, presence probe, choice and rollback with a reason
+  gigaam/              the vendored GigaAM package (MIT, upstream commit, 13 modules)
+  timeline.py          the per-take timeline line and the stall report (stdlib only)
   asr.py + transcript.py  file mode: PyAV decode, segments, TXT/JSON/SRT/VTT
   file_jobs.py         file job queue: dictation priority, pause, cancel, progress
   insert.py            text insertion (Shift+Insert/Ctrl+V), clipboard restore, focus
@@ -487,6 +477,7 @@ app/
   assets/              icon.png, icon.ico
   requirements.txt     base dependencies (no CUDA wheels)
   requirements-cuda.txt  base + CUDA wheels, used only on CUDA machines
+  requirements-gigaam.txt  torch, torchaudio and the GigaAM package deps (CPU index, hashed)
   run.cmd              launcher: no args -> pythonw main.py; args -> python.exe main.py
   uninstall.cmd        uninstaller entry point
   uninstall.py         uninstaller (stdlib): shortcuts, Settings > Apps, files
@@ -501,7 +492,7 @@ Start with the built-in report: `run.cmd --doctor` (or tray → **Diagnostics…
 - **Python not found** — install from python.org (tick "Add to PATH").
 - **No CUDA** — the installer picks CPU int8 automatically; prefer `--model small` on CPU.
 - **The mic hears nothing** — choose the input device in the tray; the panel shows a silence warning when the level stays near zero while recording.
-- **The text was not pasted after dictation** — the active window changed while you spoke. VibeForma asks where to put the text; "Copy" leaves it in the clipboard, and the tray message says so. Set "ask where to paste" off to copy silently in that case.
+- **The text was not pasted after dictation** — the active window changed while you spoke. The text waits in the panel draft, where **Insert** pastes it, **Copy** takes it and **Cancel** discards it. Set "ask where to paste" off to leave it in the clipboard in that case.
 - **Russian layout and Ctrl+V** — pasting defaults to Shift+Insert, which is layout-independent; switchable in settings.
 
 ## Development

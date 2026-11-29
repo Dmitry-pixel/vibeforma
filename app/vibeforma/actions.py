@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import engine_catalog
 import history
 from config import LANGS, save
 from config import input_device_names as device_names
@@ -14,6 +15,10 @@ from .base import ServiceHost
 
 
 class HistoryActions(ServiceHost):
+    if TYPE_CHECKING:
+        # Implemented by the settings part of Service (card-385).
+        def current_engine(self) -> str: ...
+
     # -- dictionary / history ----------------------------------------------
     def _remember(self, text: str, way: str = history.WAY_INSERT,
                   wav: bytes | None = None) -> None:
@@ -30,21 +35,27 @@ class HistoryActions(ServiceHost):
         app = self._target_title if self.cfg.get("history_app", False) else ""
         try:
             if wav:
-                self.history.add(text, app=app, way=way, wav=wav)
+                ok = self.history.add(text, app=app, way=way, wav=wav)
             else:
-                self.history.add(text, app=app, way=way)
+                ok = self.history.add(text, app=app, way=way)
         except Exception as e:  # noqa: BLE001 - a broken history file must not break dictation
             self.log.warning("History write failed: %s", e)
+        else:
+            if ok is False and str(text or "").strip():
+                self.log.warning(
+                    "History write failed: the record did not reach the file")
 
     def history_records(self) -> list[Any]:
         records: list[Any] = self.history.load()
         return records
 
-    def history_delete(self, index: int) -> None:
-        self.history.delete(index)
+    def history_delete(self, ts: float) -> bool:
+        """Remove the record carrying this stamp; False when it did not."""
+        return bool(self.history.delete(ts))
 
-    def history_clear(self) -> None:
-        self.history.clear()
+    def history_clear(self) -> bool:
+        """Empty the history; False when the file is still on disk."""
+        return bool(self.history.clear())
 
     def history_copy(self, text: str, hint: str = "history.copied") -> None:
         import insert as insert_mod
@@ -113,6 +124,15 @@ class HistoryActions(ServiceHost):
     def set_language(self, code: str) -> None:
         """Recognition language from the tray quick menu."""
         if code not in LANGS:
+            return
+        # The dictation engine decides what it can recognize (card-385): a
+        # language outside its list never lands in the config - the person
+        # is told, the pinned language stays.
+        if not engine_catalog.supports_language(self.current_engine(), code):
+            if self.tray:
+                self.tray.notify(self.tr(
+                    "notify.lang_unsupported",
+                    engine=self.tr("engine." + self.current_engine())))
             return
         self.cfg["language"] = code
         save(self.cfg)

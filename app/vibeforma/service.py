@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 import dictionary
+import engine_catalog
 import errors
 import hallucination
 import history
@@ -19,8 +20,9 @@ import snippets
 import stats
 import textclean
 import textrules
+import timeline
 import transcript
-from config import DATA_DIR, VERSION, find_input_device, match_app_profile
+from config import DATA_DIR, VERSION, find_input_device, match_app_profile, save
 
 from . import (
     STATE_ERROR,
@@ -245,6 +247,51 @@ def _join_hotwords(*parts: Any) -> str:
     return ", ".join(out)
 
 
+def _audio_seconds(buf: Any) -> float:
+    """The buffer's duration at the engine rate; an unreadable buffer is 0."""
+    try:
+        return max(0.0, float(len(buf)) / 16000.0)
+    except TypeError:
+        return 0.0
+
+
+def _tail_voiced_s(buf: Any, vad: Any) -> float | None:
+    """Seconds of speech in the tail, frame by frame through the service VAD.
+
+    The window is ``audio.FRAME`` samples - the same one the recorder's
+    auto-stop reads - and a frame counts as speech at or above the VAD's own
+    threshold. No VAD, a broken model or a buffer shorter than one frame read
+    as None, never as zero: no reading and a silent tail are different facts.
+    """
+    if buf is None or vad is None:
+        return None
+    try:
+        import numpy as np
+
+        samples = np.asarray(buf, dtype=np.float32).reshape(-1)
+        import audio as audio_mod
+
+        frame = max(1, int(getattr(audio_mod, "FRAME", 512) or 512))
+    except Exception:  # noqa: BLE001 - no VAD frame, no reading
+        return None
+    if samples.size < frame:
+        return None
+    voiced = 0
+    frames = 0
+    try:
+        for start in range(0, samples.size - frame + 1, frame):
+            window = samples[start:start + frame]
+            probs = vad(window, num_samples=frame)
+            frames += 1
+            if float(probs[-1]) >= timeline.TAIL_VOICED_THRESHOLD:
+                voiced += 1
+    except Exception:  # noqa: BLE001 - a VAD failure reads as no reading
+        return None
+    if not frames:
+        return None
+    return voiced * frame / 16000.0
+
+
 def take_limit_s(cfg: dict[str, Any]) -> float:
     """The take limit the HUD may count down to; 0 means the take has none.
 
@@ -277,6 +324,14 @@ class _TakeChunks:
         self.offset = 0.0
         self.worker: threading.Thread | None = None
         self.recorder: Any = None
+        # The take's final passes in execution order, each as
+        # (name, segments, chars, seconds); the tail pass joins them in
+        # ``_transcribe_worker``. Written under the service's chunk lock.
+        self.passes: list[tuple[str, int, int, float]] = []
+        # When this take first obtained a segment, as a monotonic stamp; 0
+        # while no pass has produced one. The take timeline reads it against
+        # the stop to name the first post-stop segment.
+        self.first_segment_at = 0.0
 
 
 class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
@@ -298,6 +353,10 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.cancel_watcher = None
         self.hud_launcher: Any = None
         self.asr = None
+        # Dictation engine (card-385): Whisper by default, set when an
+        # optional engine took the duty; None means the service serves with
+        # self.asr (see dictation_engine).
+        self.dictation_asr = None
         self.vad = None
         self.recorder = None
         self.http_server = None
@@ -359,6 +418,12 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.stats = stats.Stats(stats.stats_path(DATA_DIR))
         self._record_started = 0.0
         self._record_seconds = 0.0
+        # The take timeline (card-320): the stop's own stamps and the stall
+        # watch belong to the take in flight; the worker takes them once and
+        # clears them, so a later take never reads an older stop.
+        self._take_stop_ts: float | None = None
+        self._take_cpu: float | None = None
+        self._take_stall: timeline.StallWatch | None = None
         self._last_insert = None
         self._target_title = ""
         self._target_hwnd = None
@@ -866,14 +931,24 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             take.queue.task_done()
             if chunk is None:
                 return
-            engine = self.asr
+            engine = self.dictation_engine()
             if engine is None:
                 continue
+            started = time.monotonic()
             try:
                 with self._context_engine(engine):
                     text = engine.transcribe(chunk, verbose=False)
+                took = max(0.0, time.monotonic() - started)
                 seconds = len(chunk) / 16000.0
                 with self._chunk_lock:
+                    rows = list(getattr(engine, "last_segments", None) or [])
+                    if rows and not take.first_segment_at:
+                        # The segments of this piece were obtained now; the
+                        # take timeline keeps it only if it falls after the
+                        # stop.
+                        take.first_segment_at = time.monotonic()
+                    take.passes.append(
+                        ("chunk", len(rows), len(text or ""), took))
                     if text:
                         take.texts.append(text)
                         if take is getattr(self, "_take_chunks", None):
@@ -881,7 +956,6 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                             # a cancelled take's worker keeps its own registers.
                             self.live["partial"] = join_chunks(
                                 list(take.texts))
-                    rows = list(getattr(engine, "last_segments", None) or [])
                     take.segments.extend(
                         _shift_segments(rows, take.offset))
                     take.offset += seconds
@@ -890,6 +964,11 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             except Exception as e:  # noqa: BLE001 - one piece must not stop the take
                 self.log.warning("Continuous chunk recognition failed: %s", e)
                 with self._chunk_lock:
+                    # A failed pass still names the time it cost: the take
+                    # timeline must not hide it.
+                    take.passes.append(
+                        ("chunk", 0, 0,
+                         max(0.0, time.monotonic() - started)))
                     take.offset += len(chunk) / 16000.0
             finally:
                 rec = take.recorder
@@ -928,6 +1007,37 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             source = self.cfg.get("audio_source")
         return str(source or "microphone") == "system"
 
+    def _stall_state(self) -> dict[str, Any]:
+        """The snapshot beside a stall line: the queue, the lock, power, GPU."""
+        take = getattr(self, "_take_chunks", None)
+        queued = 0
+        if take is not None:
+            with contextlib.suppress(Exception):
+                queued = int(take.queue.qsize())
+        return {
+            "chunks_queued": queued,
+            "model_lock": self._model_lock_state(),
+            "power": timeline.power_state(),
+            "gpu": timeline.gpu_state(),
+        }
+
+    def dictation_engine(self) -> Any:
+        """The engine that takes dictation; Whisper also serves files."""
+        # Hand-built services (a test's __new__, an embedder) never ran
+        # __init__: a missing field means the plain Whisper engine.
+        return getattr(self, "dictation_asr", None) or getattr(self, "asr", None)
+
+    def _model_lock_state(self) -> str:
+        """Whether the model is held right now; an engine without it is unknown."""
+        engine = self.dictation_engine()
+        probe = getattr(engine, "model_busy", None)
+        if not callable(probe):
+            return "unknown"
+        try:
+            return "busy" if probe() else "free"
+        except Exception:  # noqa: BLE001 - a snapshot never costs the text
+            return "unknown"
+
     def _publish_subtitles(self, text: str) -> None:
         """Publish the last phrases of a system take for the HUD plate.
 
@@ -945,16 +1055,17 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
 
     def _on_partial(self, audio_snapshot: Any) -> None:
         """Streaming partial: transcribe the in-flight phrase for the HUD."""
-        if self._partial_busy or self.state != STATE_RECORDING or self.asr is None:
+        engine = self.dictation_engine()
+        if self._partial_busy or self.state != STATE_RECORDING or engine is None:
             return
         self._partial_busy = True
 
         def _run() -> None:
             try:
                 t0 = time.monotonic()
-                with self._context_engine():
-                    text = self.asr.transcribe(audio_snapshot, verbose=False,
-                                               partial=True)
+                with self._context_engine(engine):
+                    text = engine.transcribe(audio_snapshot, verbose=False,
+                                             partial=True)
                 took = time.monotonic() - t0
                 audio_s = len(audio_snapshot) / 16000.0
                 if took >= 2.0:
@@ -1000,6 +1111,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             return
         system = self._take_is_system(rec)
         buf = rec.stop()
+        stop_ts = time.monotonic()
+        cpu_ts = time.process_time()
         started = self._record_started
         self._record_started = 0.0
         self.live["record_started"] = 0.0
@@ -1031,12 +1144,24 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             self._set_state(STATE_IDLE)
             return
         self._set_state(STATE_PROCESSING)
+        # The take timeline starts at the stop; a take that reaches its ready
+        # text later than the threshold leaves the stall line and the stacks.
+        self._take_stop_ts = stop_ts
+        self._take_cpu = cpu_ts
+        self._take_stall = timeline.StallWatch(self.log, self._stall_state)
+        self._take_stall.start(stop_ts)
         worker = self._finish_chunks()
         threading.Thread(target=self._transcribe_worker,
                          args=(buf, rec, worker), daemon=True).start()
 
     def cancel_recording(self) -> None:
-        """Esc: drop the in-flight dictation, nothing is inserted or saved."""
+        """Esc: drop the in-flight dictation, nothing is inserted or saved.
+
+        A system take writes its WAV as it records: the cancel closes the
+        file and leaves it on disk untranscribed (the behavior is by design,
+        documented in the README), so the notice names the WAV that stays
+        instead of promising that nothing was saved.
+        """
         st = self.state
         if st == STATE_RECORDING:
             with _RECORDER_LOCK:
@@ -1046,6 +1171,13 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                     rec.stop()
                 except Exception as e:  # noqa: BLE001 - a dying stream must not block the cancel
                     self.log.debug("Cancelled recorder stop: %s", e)
+            # A system take has just closed its WAV on disk; the cancel
+            # leaves it there, so the notice names the file that stays.
+            kept_wav = ""
+            if rec is not None and self._take_is_system(rec):
+                path = self._recorder_path(rec)
+                if path and os.path.isfile(path):
+                    kept_wav = path
             self._record_started = 0.0
             self._record_seconds = 0.0
             self.live["record_started"] = 0.0
@@ -1067,7 +1199,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 # nothing (F24).
                 self._finish_mic_test("", "empty")
             self._set_state(STATE_IDLE)
-            self._report_cancelled()
+            self._report_cancelled(kept_wav)
             self.log.info("Recording cancelled — buffer dropped")
         elif st == STATE_PROCESSING:
             if self._cancel_evt.is_set():
@@ -1081,8 +1213,11 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         else:
             self.cancel_draft()
 
-    def _report_cancelled(self) -> None:
-        message = self.tr("notify.cancelled_recording")
+    def _report_cancelled(self, kept_wav: str = "") -> None:
+        """The cancel notice; a cancelled system take names its kept WAV."""
+        message = (self.tr("notify.cancelled_recording_system",
+                           path=kept_wav) if kept_wav
+                   else self.tr("notify.cancelled_recording"))
         self.set_last(message)
         if self.tray:
             self.tray.notify(message)
@@ -1101,11 +1236,24 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
 
     def _transcribe_worker(self, buf: Any, rec: Any,
                            chunk_worker: threading.Thread | None = None) -> None:
+        worker_started = time.monotonic()
+        # The stop's own stamps; a caller that enters the worker directly (a
+        # test, an embedder) starts its clock and its CPU count here.
+        stop_ts = getattr(self, "_take_stop_ts", None)
+        if stop_ts is None:
+            stop_ts = worker_started
+        cpu_start = getattr(self, "_take_cpu", None)
+        if cpu_start is None:
+            cpu_start = time.process_time()
+        self._take_stop_ts = None
+        self._take_cpu = None
         try:
+            chunk_wait_s = 0.0
             if chunk_worker is not None:
                 # Finalized chunks land before the tail: the text is built in
                 # take order and inserted once.
                 chunk_worker.join()
+                chunk_wait_s = max(0.0, time.monotonic() - stop_ts)
             if self._cancel_evt.is_set():
                 self._discard_cancelled()
                 return
@@ -1114,10 +1262,16 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             lock = getattr(self, "_chunk_lock", None)
             chunk_texts: list[str] = []
             chunk_rows: list[transcript.Segment] = []
+            chunk_passes: list[tuple[str, int, int, float]] = []
+            chunk_first = 0.0
+            take = getattr(self, "_take_chunks", None)
             if lock is not None:
                 with lock:
                     chunk_texts = list(self._chunk_texts)
                     chunk_rows = list(self._chunk_segments)
+                    if take is not None:
+                        chunk_passes = list(take.passes)
+                        chunk_first = float(take.first_segment_at or 0.0)
             if not rec.had_speech() and not chunk_texts:
                 if self._test_mode:
                     self._finish_mic_test("", "empty")
@@ -1132,24 +1286,32 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             t0 = time.time()
             tail_text = ""
             tail_recognized = False
+            tail_took = 0.0
+            tail_end = time.monotonic()
+            timings: dict[str, float] = {}
+            engine = self.dictation_engine()
             if buf is not None:
-                with self._context_engine():
-                    tail_text = self.asr.transcribe(buf)
+                tail_started = time.monotonic()
+                with self._context_engine(engine):
+                    tail_text = engine.transcribe(buf)
+                tail_took = max(0.0, time.monotonic() - tail_started)
+                tail_end = time.monotonic()
                 tail_recognized = True
+                timings = dict(getattr(engine, "last_timings", None) or {})
             # The engine's own verdict on the take: a low-confidence phrase is
             # never pasted blind, it waits in the panel draft with its
             # doubtful words marked. An engine without readings (an embedder,
             # a test double) keeps the old paste path. The chunk passes use
             # the same final settings, so their readings join the tail's on
             # one timeline.
-            rows = chunk_rows
+            tail_rows: list[transcript.Segment] = []
             if tail_recognized:
-                rows = rows + list(getattr(self.asr, "last_segments", None)
-                                   or [])
+                tail_rows = list(getattr(engine, "last_segments", None) or [])
+            rows = chunk_rows + tail_rows
             # What the take sounded like (F12): the pinned language stays the
             # recognition language, the HUD only names the mismatch. A take
             # without a reading clears the previous hint.
-            hint = getattr(self.asr, "last_language_hint", None)
+            hint = getattr(engine, "last_language_hint", None)
             self.live["language_hint"] = (
                 dict(hint) if isinstance(hint, dict) else None)
             uncertain = transcript.uncertain_words(rows)
@@ -1161,8 +1323,48 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             # One text from the finalized pieces and the tail; seam words are
             # repeated by the overlap and dropped here, never in the field.
             text = join_chunks([*chunk_texts, tail_text])
+            ready = time.monotonic()
             dt = time.time() - t0
             self.log.info("Latency to ready text: %.2f s", dt)
+            # Where the take's seconds went (card-320): one line, numbers and
+            # names only - never the phrase, its hotwords or a window title.
+            # A take that reached no final pass (no tail, no chunk) has none.
+            watch = getattr(self, "_take_stall", None)
+            self._take_stall = None
+            passes = list(chunk_passes)
+            if tail_recognized:
+                passes.append(("tail", len(tail_rows), len(tail_text),
+                               tail_took))
+            if tail_recognized or passes:
+                first_candidates = [stamp for stamp in (
+                    chunk_first,
+                    float(timings.get("first_segment_at", 0.0) or 0.0))
+                    if stamp > stop_ts]
+                entry = timeline.TakeTimeline(
+                    record_s=float(getattr(self, "_record_seconds", 0.0) or 0.0),
+                    tail_s=_audio_seconds(buf),
+                    chunks=len([item for item in passes
+                                if item[0] == "chunk"]),
+                    chunk_wait_s=chunk_wait_s,
+                    lock_wait_s=float(timings.get("lock_wait_s", 0.0) or 0.0),
+                    first_segment_s=(min(first_candidates) - stop_ts
+                                     if first_candidates else None),
+                    decode_s=float(timings.get("decode_s", 0.0) or 0.0),
+                    language_s=float(timings.get("language_s", 0.0) or 0.0),
+                    post_s=max(0.0, ready - tail_end),
+                    stop_to_ready_s=max(0.0, ready - stop_ts),
+                    cpu_s=max(0.0, time.process_time() - cpu_start),
+                    passes=passes,
+                    tail_voiced_s=_tail_voiced_s(buf,
+                                                 getattr(self, "vad", None)),
+                    model=str(getattr(engine, "model_name", "") or ""),
+                    device=str(self.cfg.get("device") or ""),
+                )
+                self.log.info(timeline.format_timeline(entry))
+                # The stall trace is the watch's own: it fires at most once
+                # and a refused dump never costs the text.
+                if watch is not None:
+                    watch.stop(ready)
             profile = self._app_profile()
             if profile is not None:
                 self.log.info("App profile: %s", profile.get("name"))
@@ -1642,6 +1844,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         old_text = str(self.live.get("draft") or "")
         old_uncertain = list(self.live.get("draft_uncertain") or [])
         old_offer = bool(self.live.get("draft_offer"))
+        engine = self.dictation_engine()
         failed = False
         try:
             if self.state in (STATE_LOADING, STATE_RECORDING,
@@ -1649,7 +1852,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 self.set_last(self.tr("notify.wait_cycle"))
                 failed = True
                 return
-            if wav is None or self.asr is None:
+            if wav is None or engine is None:
                 self.set_last(self.tr("notify.retranscribe_no_audio"))
                 failed = True
                 return
@@ -1662,8 +1865,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 self.set_last(self.tr("notify.retranscribe_no_speech"))
                 failed = True
                 return
-            text = str(self.asr.retranscribe(samples) or "").strip()
-            rows = list(getattr(self.asr, "last_segments", None) or [])
+            text = str(engine.retranscribe(samples) or "").strip()
+            rows = list(getattr(engine, "last_segments", None) or [])
             if not text:
                 self.set_last(self.tr("notify.retranscribe_no_speech"))
                 failed = True
@@ -1819,7 +2022,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         """
         if not self.cfg.get("history", False):
             return self._retranscribe_notice(self.tr("history.off"))
-        if self.state in (STATE_RECORDING, STATE_PROCESSING, STATE_LOADING):
+        if self.state in (STATE_RECORDING, STATE_PROCESSING, STATE_LOADING,
+                          STATE_UPDATING):
             return self._retranscribe_notice(self.tr("notify.wait_cycle"))
         records = self.history.load()
         if not records:
@@ -2485,6 +2689,34 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 import numpy as np
                 self.asr.transcribe(np.zeros((16000,), dtype=np.float32))
                 self.log.info("Warm-up done — service ready")
+                # The optional dictation engine (card-385): files, the HTTP
+                # API and the model manager keep the Whisper one whatever
+                # dictation runs on; a failed GigaAM load falls back here and
+                # says why, it never costs the ready state.
+                self.dictation_asr = self.asr
+                try:
+                    wanted, reason = engine_catalog.choose(self.cfg)
+                    if reason:
+                        self.log.warning(
+                            "Engine %s unavailable (%s); dictation uses %s",
+                            self.cfg.get("engine"), reason, wanted)
+                    if wanted != engine_catalog.WHISPER:
+                        self.log.info("Loading the %s dictation engine",
+                                      wanted)
+                        extra, _ = engine_catalog.create(
+                            {**self.cfg, "engine": wanted}, self.log)
+                        extra.load()
+                        self.dictation_asr = extra
+                except Exception as e:  # dictation stays on Whisper
+                    self.log.exception("Dictation engine failed to load: %s", e)
+                    self.cfg["engine"] = engine_catalog.WHISPER
+                    save(self.cfg)
+                    self.dictation_asr = self.asr
+                    if self.tray:
+                        self.tray.notify(self.tr(
+                            "notify.engine_failed",
+                            error=errors.text(self.cfg, "model", e)
+                            or str(e)))
                 self.start_file_mode()
                 self._set_state(STATE_IDLE)
                 if self.tray:

@@ -1,7 +1,9 @@
-"""Live monitoring panel (HUD): mic level, VAD, streaming partial text.
+"""Live monitoring panel (HUD): mic level, VAD speech dot, streaming text.
 
 Tk runs in its own daemon thread; only that thread touches the widgets.
 The state dict is written by service threads — single reads are GIL-safe.
+The dot at the level bar's right end reads the recorder's published VAD
+probability: it lights at or above VAD_SPEECH_P and goes out below it.
 The eye button switches the privacy mode: the text is hidden, the level
 stays. The status line disappears LAST_TTL_S seconds after it was set.
 The mic button records a phrase and leaves the text in the panel with the
@@ -58,6 +60,13 @@ TIMER_WARN = STATE_COLORS["loading"]
 TIMER_ALERT = STATE_COLORS["recording"]
 TIMER_WARN_S = 30.0
 TIMER_ALERT_S = 10.0
+
+# The speech dot at the level bar's right end: the recorder publishes the
+# live VAD probability every frame (audio.py), and the dot lights at the
+# same probability the recorder itself treats a frame as voiced.
+VAD_SPEECH_P = 0.5
+VAD_LIT = "#3FA34D"     # the bar's green: the mic is carrying speech
+VAD_OFF = "#3A4048"     # the row's grey: silence, or no take running
 
 W = 380
 BASE_TEXT_LINES = 4
@@ -139,6 +148,25 @@ def progress_percent(elapsed, ramp=PROG_RAMP_S, cap=PROG_CAP):
     fast = 90.0 * (1.0 - math.exp(-elapsed / ramp))
     creep = (cap - 90.0) * (1.0 - math.exp(-elapsed / 1.1))
     return max(0.0, min(cap, fast + creep))
+
+
+def recognizing_label(elapsed, tr, cap=PROG_CAP) -> str:
+    """The caption under the recognition number: plain, then counting.
+
+    The number is an estimate that never passes the cap on its own, so once
+    it is painted at the cap the caption counts the seconds spent waiting:
+    a frozen number is never the only sign of a slow take. The rounding is
+    ``_paint_progress``'s own, so the caption turns exactly when the drawn
+    number reaches the cap.
+    """
+    try:
+        elapsed_s = max(0.0, float(elapsed))
+        seconds = int(elapsed_s)
+    except (TypeError, ValueError):
+        elapsed_s, seconds = 0.0, 0
+    if int(round(progress_percent(elapsed_s, cap=cap))) >= int(round(cap)):
+        return tr("hud.recognizing_over", seconds=seconds)
+    return tr("hud.recognizing")
 
 
 def wrapped_lines(text, cpl=46):
@@ -327,6 +355,21 @@ def timer_view(st, now=None) -> dict:
             "limited": True, "remaining": remaining, "limit": limit}
 
 
+def vad_indicator(st, threshold=VAD_SPEECH_P) -> dict:
+    """The speech dot's form from the live state; no Tk, no audio device.
+
+    Only the published VAD probability decides the dot; dictated text
+    (partial, draft, subtitles, last) belongs to the text widgets and
+    never reaches this view. A missing or broken value reads as silence.
+    """
+    try:
+        prob = float(st.get("vad") or 0.0)
+    except (TypeError, ValueError):
+        prob = 0.0
+    lit = prob >= threshold
+    return {"lit": lit, "prob": prob, "color": VAD_LIT if lit else VAD_OFF}
+
+
 def make_live_text(parent, px):
     """The panel's live-text field: read, then corrected in place.
 
@@ -447,11 +490,18 @@ class Hud:
         # a take runs (see _sync_timer).
         self._timer_visible = False
         self._timer_tip = False
+        self._vad_lit = None      # None forces the first paint
         # The row keeps the clock's height even when the clock is hidden, so
         # no take ever shifts the text under it.
         meter = tk.Frame(self.root, bg=BG, height=timer_h)
         meter.pack(fill="x", padx=px(12), pady=(px(6), 0))
         meter.pack_propagate(False)
+        # The speech dot sits at the row's right end, inside the fixed-height
+        # meter, so it can never move the bar or the text under them.
+        self.vad_dot = tk.Canvas(meter, width=px(10), height=px(10), bg=BG,
+                                 highlightthickness=0, takefocus=0)
+        self.vad_dot.pack(side="right", padx=(px(6), 0))
+        self._bind_drag(self.vad_dot)
         self.bar = tk.Canvas(meter, height=px(10), bg="#22262E",
                              highlightthickness=0)
         self.bar.pack(side="left", fill="x", expand=True)
@@ -966,6 +1016,11 @@ class Hud:
             cv.pack(fill="both", expand=True)
             self._prog = ov
             self._prog_canvas = cv
+            # The estimate and the caption share one start, set before the
+            # first paint: a Configure event may fire before the overlay shows.
+            self._prog_t0 = time.time()
+            self._prog_value = 0.0
+            self._prog_closing = False
             self._prog_num_font = tkfont.Font(family="Segoe UI Light", size=58)
             self._prog_pct_font = tkfont.Font(family="Consolas", size=11)
             self._prog_label_font = tkfont.Font(family="Consolas", size=8)
@@ -977,9 +1032,6 @@ class Hud:
             winfx.round_region(ov, self._px(12))
             winfx.keep_round_region(ov, self._px(12))
             ov.lift()
-            self._prog_t0 = time.time()
-            self._prog_value = 0.0
-            self._prog_closing = False
             self._paint_progress(0.0)
             self._prog_job = self.root.after(PROG_TICK_MS, self._tick_progress)
         except Exception as e:  # noqa: BLE001 - the HUD thread must survive any Tk failure
@@ -1020,8 +1072,9 @@ class Hud:
                        baseline + self._prog_pct_font.metrics("descent"),
                        text="%", anchor="sw",
                        font=self._prog_pct_font, fill=PROG_DIM)
-        label = self.svc.tr("hud.recognizing")
-        if label != "hud.recognizing":
+        label = recognizing_label(max(0.0, time.time() - self._prog_t0),
+                                  self.svc.tr)
+        if not label.startswith("hud."):
             cv.create_text(w - left,
                            baseline + self._prog_label_font.metrics("descent"),
                            text=label, anchor="se",
@@ -1113,6 +1166,7 @@ class Hud:
         self._prog_canvas = None
         self._prog_closing = False
         self._prog_value = 0.0
+        self._prog_t0 = 0.0
         if prog is not None:
             with contextlib.suppress(Exception):
                 prog.destroy()
@@ -1258,6 +1312,7 @@ class Hud:
             self._paint_dot(color)
             level = min(1.0, float(st.get("level", 0.0)) * 12.0)  # rms ~0..0.08
             self._paint_bar(level)
+            self._paint_vad(st)
             recording_path = str(st.get("recording_path") or "")
             if key == "recording" and recording_path:
                 # A system take is a file: the panel names it for the whole
@@ -1434,6 +1489,17 @@ class Hud:
         self.dot.delete("all")
         s = self._px
         self.dot.create_oval(s(2), s(2), s(12), s(12), fill=color, outline="")
+
+    def _paint_vad(self, st):
+        """Light or put out the speech dot; idle ticks never repaint it."""
+        view = vad_indicator(st)
+        if view["lit"] == self._vad_lit:
+            return
+        self._vad_lit = view["lit"]
+        s = self._px
+        self.vad_dot.delete("all")
+        self.vad_dot.create_oval(s(1), s(1), s(9), s(9), fill=view["color"],
+                                 outline="")
 
     def _paint_bar(self, level):
         self.bar.delete("all")

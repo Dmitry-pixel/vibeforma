@@ -6,6 +6,7 @@ validation) and a callback that receives the normalized list after every
 change, so "Save" writes it to config.json. Editing, previewing and the
 JSON import/export stay local; nothing leaves the computer.
 """
+import contextlib
 import os
 import tkinter as tk
 from tkinter import filedialog
@@ -258,12 +259,20 @@ class SnippetsTab:
             return
         try:
             with open(path, encoding="utf-8") as handle:
-                imported = snippets.from_json(handle.read())
+                raw = snippets.parse_json(handle.read())
         except (OSError, ValueError):
             self._say(self.tr("snippets.bad_file"), ERROR_FG)
             return
-        self._set_entries(list(self.entries) + imported)
-        self._say(self.tr("snippets.imported", n=len(imported)))
+        before = len(self.entries)
+        merged = snippets.normalize(list(self.entries) + raw)
+        added = len(merged) - before
+        lost = len(raw) - added
+        self._set_entries(merged)
+        if lost:
+            self._say(self.tr("snippets.imported_partial",
+                              n=added, lost=lost), WARN_FG)
+        else:
+            self._say(self.tr("snippets.imported", n=added))
 
     def _export(self):
         path = filedialog.asksaveasfilename(
@@ -272,11 +281,18 @@ class SnippetsTab:
             filetypes=[("JSON", "*.json"), ("All files", "*.*")])
         if not path:
             return
+        # Write through a temporary file and replace, like config.save and
+        # history: a direct open(path, "w") truncated the previous export
+        # before the first failure could happen (F22).
+        tmp = f"{path}.{os.getpid()}.tmp"
         try:
-            with open(path, "w", encoding="utf-8") as handle:
+            with open(tmp, "w", encoding="utf-8") as handle:
                 handle.write(snippets.to_json(self.entries))
+            os.replace(tmp, path)
         except OSError:
-            self._say(self.tr("snippets.bad_file"), ERROR_FG)
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            self._say(self.tr("snippets.write_failed"), ERROR_FG)
             return
         self._say(self.tr("snippets.exported", path=os.path.basename(path)))
 

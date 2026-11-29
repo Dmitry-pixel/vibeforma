@@ -840,3 +840,128 @@ def test_the_worker_is_not_left_orphaned_by_a_bad_combo(monkeypatch):
     listener.stop()
     assert wait_until(lambda: threads_named("hotkey-worker") == [])
 
+
+# -- injected events are ignored (F13) ---------------------------------------
+# pynput hands the hook callbacks (key, injected). The app injects Shift+Insert,
+# Ctrl+V, Ctrl+Insert and Ctrl+Z itself, and external software injects keys too:
+# none of that may open a hold recording or close one that is running, the same
+# way GlobalHotKeys ignores injected events in the toggle path.
+
+
+def install_inline_listener(monkeypatch):
+    """Fake pynput Listener: the test drives the hook callbacks inline."""
+    listeners = []
+
+    class InlineListener:
+        def __init__(self, on_press=None, on_release=None):
+            self.on_press = on_press
+            self.on_release = on_release
+            self.daemon = False
+            self.started = False
+            self.stopped = False
+            listeners.append(self)
+
+        def start(self):
+            self.started = True
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(hotkey_mod.keyboard, "Listener", InlineListener)
+    return listeners
+
+
+def test_injected_press_does_not_open_the_recording(monkeypatch):
+    listeners = install_inline_listener(monkeypatch)
+    downs, ups = [], []
+    hold = HoldHotkey("ctrl+space", lambda: downs.append(1),
+                      lambda: ups.append(1), RecordingLog())
+    hold.start()
+    listener = listeners[0]
+
+    ctrl = FakeKey(name="ctrl_l")
+    space = FakeKey(name="space")
+    listener.on_press(ctrl, False)      # the physical modifier goes down
+    listener.on_press(space, True)      # the app injects the other combo key
+
+    assert downs == []
+    assert hold._tracker.down is False
+
+    listener.on_press(space, False)     # the real press completes the combo
+
+    assert downs == [1]
+    hold.stop()
+
+
+def test_injected_release_does_not_close_the_combo(monkeypatch):
+    listeners = install_inline_listener(monkeypatch)
+    downs, ups = [], []
+    hold = HoldHotkey("ctrl+space", lambda: downs.append(1),
+                      lambda: ups.append(1), RecordingLog())
+    hold.start()
+    listener = listeners[0]
+
+    ctrl = FakeKey(name="ctrl_l")
+    space = FakeKey(name="space")
+    listener.on_press(ctrl, False)
+    listener.on_press(space, False)     # recording is open
+    assert downs == [1]
+
+    # An injected undo burst releases the same keys: the combo must survive it.
+    listener.on_release(ctrl, True)
+    listener.on_release(space, True)
+    assert ups == []
+    assert hold._tracker.down is True
+
+    listener.on_release(space, False)   # the physical release ends the hold
+
+    assert ups == [1]
+    hold.stop()
+
+
+def test_fully_injected_combo_never_fires(monkeypatch):
+    listeners = install_inline_listener(monkeypatch)
+    downs, ups = [], []
+    # A hold combo equal to the app's own injected chord (e.g. ctrl+z for
+    # "undo the insertion") would open and close a recording on itself.
+    hold = HoldHotkey("ctrl+z", lambda: downs.append(1),
+                      lambda: ups.append(1), RecordingLog())
+    hold.start()
+    listener = listeners[0]
+
+    for injected in (True,):
+        listener.on_press(FakeKey(name="ctrl_l"), injected)
+        listener.on_press(FakeKey(char="z"), injected)
+        listener.on_release(FakeKey(char="z"), injected)
+        listener.on_release(FakeKey(name="ctrl_l"), injected)
+
+    assert downs == []
+    assert ups == []
+    assert hold._tracker.down is False
+    hold.stop()
+
+
+def test_physical_events_still_fire_with_the_injected_flag(monkeypatch):
+    # pynput passes both arguments on every event; physical keys keep working
+    # exactly as before, including auto-repeat and foreign keys.
+    listeners = install_inline_listener(monkeypatch)
+    downs, ups = [], []
+    hold = HoldHotkey("ctrl+space", lambda: downs.append(1),
+                      lambda: ups.append(1), RecordingLog())
+    hold.start()
+    listener = listeners[0]
+
+    ctrl = FakeKey(name="ctrl_l")
+    space = FakeKey(name="space")
+    listener.on_press(ctrl, False)
+    listener.on_press(space, False)
+    listener.on_press(space, False)              # auto-repeat
+    listener.on_press(FakeKey(char="x"), False)  # foreign key
+    assert downs == [1]
+
+    listener.on_release(FakeKey(char="x"), False)
+    assert ups == []
+    listener.on_release(space, False)
+    assert ups == [1]
+    hold.stop()
+

@@ -22,6 +22,7 @@ APPLYING = "applying"
 DEFERRED = "deferred"
 SOURCE_CHECKOUT = "source_checkout"
 INSTALL_FAILED = "install_failed"
+INSTALLED_NO_RESTART = "installed_no_restart"
 
 GREEN = "#9FE0A8"
 RED = "#E06C75"
@@ -132,6 +133,8 @@ class UpdateControl:
             return self.tr("updates.source_checkout"), self._dim, False
         if state == INSTALL_FAILED:
             return self.tr("updates.install_failed", tag=tag), RED, False
+        if state == INSTALLED_NO_RESTART:
+            return self.tr("updates.installed_no_restart", tag=tag), RED, False
         return self.tr("updates.failed"), RED, False
 
     def _button_idle(self) -> None:

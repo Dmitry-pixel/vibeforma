@@ -116,9 +116,15 @@ class History:
             return list(self._read())
 
     def add(self, text, app="", way=WAY_INSERT, wav=None):
+        """Append one take; True when the record reached the file.
+
+        A failed write is reported, not swallowed: the cache is dropped so
+        the next read shows only what is really on disk, the ring's audio
+        stays untouched, and the caller can say the take was not kept.
+        """
         text = (text or "").strip()
         if not text:
-            return
+            return False
         with self._lock:
             items = self._read()
             ts = time.time()
@@ -129,24 +135,49 @@ class History:
             name = self._save_wav(wav, ts) if wav else ""
             if name:
                 record["audio"] = name
-            items.append(record)
+            items = items + [record]
             dropped = items[:-MAX_RECORDS] if len(items) > MAX_RECORDS else []
             items = items[-MAX_RECORDS:]
+            if not self._write(items):
+                self._items = None
+                if name:
+                    self._remove_audio({"audio": name})
+                return False
             self._items = items
-            self._write(items)
             for old in dropped:
                 self._remove_audio(old)
             self._prune_audio(items)
+            return True
 
-    def delete(self, index):
+    def delete(self, ts):
+        """Remove one record addressed by its epoch stamp, like replace().
+
+        A snapshot index is not enough: the ring can shift while a table
+        stays open, and then a position points at another record than the
+        one shown. True when a record carrying this stamp was removed.
+        """
+        try:
+            wanted = float(ts)
+        except (TypeError, ValueError):
+            return False
         with self._lock:
             items = self._read()
-            if not 0 <= index < len(items):
-                return
-            removed = items.pop(index)
-            self._items = items
-            self._write(items)
-            self._remove_audio(removed)
+            for position in range(len(items) - 1, -1, -1):
+                record = items[position]
+                try:
+                    stamp = float(record.get("ts") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if stamp != wanted:
+                    continue
+                removed = items.pop(position)
+                if not self._write(items):
+                    self._items = None
+                    return False
+                self._items = items
+                self._remove_audio(removed)
+                return True
+        return False
 
     def replace(self, ts, text, confidence=None):
         """Replace one record's text and confidence reading; its WAV stays.
@@ -182,22 +213,33 @@ class History:
                 else:
                     record["confidence"] = round(
                         max(0.0, min(1.0, float(confidence))), 4)
+                if not self._write(items):
+                    self._items = None
+                    return False
                 self._items = items
-                self._write(items)
                 return True
         return False
 
     def clear(self):
+        """Remove the file and the sound; True when nothing was left behind.
+
+        A locked file is reported, not swallowed: the caller must not claim
+        a cleanup that did not happen, and the sound stays linked while the
+        text it belongs to is still on disk.
+        """
         with self._lock:
+            with contextlib.suppress(OSError):
+                os.remove(self.path + ".tmp")
+            try:
+                os.remove(self.path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self._items = None
+                return False
             self._items = []
-            for path in (self.path, self.path + ".tmp"):
-                try:
-                    os.remove(path)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    pass
             self._clear_audio()
+            return True
 
     # -- dictation sound ---------------------------------------------------
     @property
@@ -324,24 +366,32 @@ class History:
             return self._items
         items = []
         try:
-            with open(self.path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if (isinstance(record, dict)
-                            and isinstance(record.get("text"), str)):
-                        items.append(record)
+            with open(self.path, "rb") as f:
+                raw = f.read()
         except OSError:
-            pass
+            raw = b""
+        for line in raw.splitlines():
+            try:
+                # A line of broken bytes is skipped the way a line of
+                # broken JSON is: it must not raise out of load() and
+                # stop the history from being read or written.
+                text = line.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                continue
+            if not text:
+                continue
+            try:
+                record = json.loads(text)
+            except ValueError:
+                continue
+            if (isinstance(record, dict)
+                    and isinstance(record.get("text"), str)):
+                items.append(record)
         self._items = items[-MAX_RECORDS:]
         return self._items
 
     def _write(self, items):
+        """Replace the file atomically; False when the disk refused."""
         tmp = self.path + ".tmp"
         try:
             folder = os.path.dirname(self.path)
@@ -354,3 +404,5 @@ class History:
         except OSError:
             with contextlib.suppress(OSError):
                 os.remove(tmp)
+            return False
+        return True

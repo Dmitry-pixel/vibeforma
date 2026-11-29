@@ -117,13 +117,13 @@ def restore_target(target, folder, names):
 
 
 def rollback_existing(target, backup, device, log, *,
-                      make_venv, pip_install):
+                      make_venv, pip_install, gigaam_install):
     """Restore the old install after a failed attempt and rebuild its .venv.
 
-    make_venv and pip_install arrive as arguments, not through an import of
-    this module: the installer tests patch the names in the install module,
-    so only call-site references reach the rollback path. Returns True when
-    the backup folder must survive the run.
+    make_venv, pip_install and gigaam_install arrive as arguments, not
+    through an import of this module: the installer tests patch the names in
+    the install module, so only call-site references reach the rollback path.
+    Returns True when the backup folder must survive the run.
     """
     folder, names = backup
     try:
@@ -149,6 +149,9 @@ def rollback_existing(target, backup, device, log, *,
     try:
         make_venv(target, vp, log)
         pip_install(target, vp, device, log)
+        # the wheels the attempt had installed went with .venv: the restored
+        # install needs its own GigaAM step again; a failure is a warning
+        gigaam_install(target, vp, log)
         log.write("   .venv rebuilt from the restored requirements")
     except (InstallError, OSError) as rebuild_error:
         # the old files are already back in place; keep the
@@ -205,6 +208,63 @@ def pip_install(target, vp, device, log):
     log.write(f"   dependencies: {name}")
     run_logged([vp, "-m", "pip", "install", "--disable-pip-version-check",
                 "-r", os.path.join(target, name)], log)
+
+
+# torch 2.15 ships no cp310 wheel, so the GigaAM step needs this floor; the
+# installer itself accepts Python 3.10 for Whisper.
+GIGAAM_MIN_PYTHON = (3, 11)
+GIGAAM_SKIP_LINE = "GigaAM: Python 3.11+ required, step skipped"
+GIGAAM_VERSION_PROBE = "import sys; print('%d.%d' % sys.version_info[:2])"
+# torch==2.15.0+cpu lives on the CPU index only, never on PyPI
+GIGAAM_INDEX_URL = "https://download.pytorch.org/whl/cpu"
+
+
+def gigaam_install(target, vp, log):
+    """Install the GigaAM dependencies; never a reason to fail the install.
+
+    The vendored app/gigaam/ package imports these wheels. A failure leaves
+    the engine unavailable and Whisper untouched, so the reason is written
+    as a warning and the chain goes on. Returns True when the wheels are in
+    place or the step was skipped by the Python floor, False on a failure.
+
+    The floor is read from the .venv interpreter, not from the running
+    installer: make_venv reuses an existing .venv as it is, and an update
+    over an old install carries that .venv's older Python. A probe that
+    cannot answer is a soft failure, so pip is never called blind.
+    """
+    try:
+        probe = run_logged(
+            [vp, "-c", GIGAAM_VERSION_PROBE], log,
+            label="python -c <probe the .venv Python version>")
+        version = tuple(int(part) for part in
+                        (probe.stdout or "").strip().split("."))
+        if version < GIGAAM_MIN_PYTHON:
+            log.write(GIGAAM_SKIP_LINE)
+            return True
+        run_logged([vp, "-m", "pip", "install",
+                    "--disable-pip-version-check", "-r",
+                    os.path.join(target, "requirements-gigaam.txt"),
+                    "--extra-index-url", GIGAAM_INDEX_URL], log)
+    except (InstallError, OSError, ValueError) as error:
+        log.write(f"   [!] GigaAM dependencies were not installed: {error}; "
+                  "the engine stays unavailable, dictation continues on Whisper")
+        return False
+    return True
+
+
+def gigaam_step(target, vp, log):
+    """The GigaAM step as the install chain logs it; never raises.
+
+    A soft failure is not an [OK], so this wrapper stays out of the generic
+    step(): the step is optional by design and says so in its own lines.
+    """
+    log.write("")
+    log.write("[step] GigaAM (pip) - torch, torchaudio and the package deps")
+    if not gigaam_install(target, vp, log):
+        log.write("   [!] the install continues; dictation stays on Whisper")
+        return False
+    log.write("   [OK]")
+    return True
 
 
 def model_step(target, model, vp, log):
@@ -300,6 +360,10 @@ def plan(target, model, device, language, dry_run, log):
          f".venv pip install -r {requirements_file(device)} ("
          + ("base + CUDA wheels" if device == "cuda" else "base only; no CUDA wheels")
          + ")", dry_run=dry_run)
+    step(log, "GigaAM (pip)",
+         ".venv pip install -r requirements-gigaam.txt (torch and torchaudio "
+         "from the CPU wheel index, ~1.6 GB; skipped below Python 3.11, and a "
+         "failure never stops the install)", dry_run=dry_run)
     step(log, f"Model {model}",
          "probe the Hugging Face cache; if missing, download to "
          f"{target}\\models\\{model} (~{MODEL_GB[model]:.1f} GB, the only step using the network)", dry_run=dry_run)

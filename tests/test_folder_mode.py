@@ -61,6 +61,9 @@ class _StubASR:
             if kwargs.get("should_stop") and kwargs["should_stop"]():
                 return
             while kwargs.get("should_pause") and kwargs["should_pause"]():
+                # Mirrors asr._pause: a stop wins over the pause wait.
+                if kwargs.get("should_stop") and kwargs["should_stop"]():
+                    return
                 time.sleep(0.02)
             if self.delay:
                 time.sleep(self.delay)
@@ -275,6 +278,41 @@ def test_folder_batch_cancel_stops_the_current_and_the_queue(tmp_path):
         for cid in batch.children:
             assert queue.get(cid).state == "cancelled"
         assert not (folder / "one.srt").exists()
+    finally:
+        queue.shutdown()
+
+
+def test_folder_batch_cancel_during_pause_finishes_nothing(tmp_path):
+    # F73: children cancelled while the batch is paused for a dictation
+    # stay cancelled when the dictation ends: none resumes, no file lands.
+    folder = tmp_path / "media"
+    _make(folder, ["one.wav", "two.wav", "three.wav"])
+    asr = _StubASR(delay=0.2)
+    queue = _jobs(asr=asr)
+    try:
+        batch = queue.submit_folder(str(folder), formats=["srt"])
+        deadline = time.time() + 10
+        while time.time() < deadline and not batch.current:
+            time.sleep(0.02)
+        assert batch.current
+        queue.dictation_active(True)
+        running = queue.get(batch.current)
+        deadline = time.time() + 10
+        while time.time() < deadline and running.state != "paused":
+            time.sleep(0.02)
+        assert running.state == "paused", running.state
+        assert queue.cancel_batch(batch.id) is True
+        # Hold the dictation while the engine keeps polling the pause gate:
+        # the old gate rewrote CANCELLED as PAUSED inside this window.
+        time.sleep(0.3)
+        assert running.state == "cancelled"
+        queue.dictation_active(False)
+        assert _wait_batch(queue, batch) == "cancelled"
+        for cid in batch.children:
+            assert queue.get(cid).state == "cancelled"
+        assert not (folder / "one.srt").exists()
+        assert not (folder / "two.srt").exists()
+        assert not (folder / "three.srt").exists()
     finally:
         queue.shutdown()
 

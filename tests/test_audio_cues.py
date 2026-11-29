@@ -204,6 +204,39 @@ def test_non_numeric_take_limits_fall_back_to_the_defaults():
     assert quiet == ["silence"]
 
 
+# -- live publication for the HUD speech dot (card-383, audit F6) ---------
+def test_the_take_publishes_level_and_vad_and_stop_clears_them():
+    """The HUD dot reads live["vad"]: _ingest publishes both values every
+    frame, and stop() leaves no stale probability lit after the take."""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("sounddevice")
+    audio = pytest.importorskip("audio")
+    log = _TakeLog()
+    live = {"level": 0.0, "vad": 0.0}
+    prob = [0.8]
+    frame = audio.FRAME
+    rec = audio.Recorder(
+        {"continuous": True, "silence_ms": 2000}, log,
+        lambda _window, num_samples=0: np.array(prob, dtype=np.float32),
+        lambda _reason: None, live_state=live)
+    rec._t_start = time.monotonic()
+    rec._source = "microphone"
+
+    rec._ingest(np.full(frame, 0.25, dtype=np.float32))
+    assert live["vad"] == pytest.approx(0.8)
+    assert live["level"] == pytest.approx(0.25)
+
+    prob[0] = 0.1
+    rec._ingest(np.full(frame, 0.01, dtype=np.float32))
+    assert live["vad"] < 0.5
+
+    buf = rec.stop()
+
+    assert buf is not None
+    assert live["level"] == 0.0
+    assert live["vad"] == 0.0
+
+
 class _FakeWinsound:
     """Stands in for the winsound module; records what was played."""
 

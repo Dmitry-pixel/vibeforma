@@ -103,17 +103,23 @@ def apply(text, entries):
 
 
 def _dictionary_terms(entries):
-    """Casefolded "from" values of a dictionary entry list."""
+    """Casefolded "from" values of dictionary entries that can replace.
+
+    An entry without "to" is a recognition hint: replace_pairs skips
+    entries with an empty target, so such a term never consumes a snippet
+    trigger and is not a conflict (F20).
+    """
     terms = set()
     for item in entries or []:
         if isinstance(item, dict):
             src = item.get("from")
-        elif isinstance(item, (list, tuple)) and item:
-            src = item[0]
+            dst = item.get("to")
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            src, dst = item[0], item[1]
         else:
             continue
         term = str(src or "").strip().casefold()
-        if term:
+        if term and str(dst or "").strip():
             terms.add(term)
     return terms
 
@@ -122,7 +128,9 @@ def validate(entries, dictionary=None):
     """Report problems in the raw pair list: [{level, code, trigger}].
 
     Codes: "duplicate" (the trigger repeats another snippet) and
-    "dictionary" (the trigger equals a dictionary "from") are errors;
+    "dictionary" (the trigger equals a dictionary term that has a
+    replacement; a hint without "to" replaces nothing and is not reported)
+    are errors;
     "frequent" (a one-word trigger from the common-word list) is a warning.
     The list is not normalized first: duplicates must stay visible when
     reported.
@@ -154,11 +162,21 @@ def to_json(entries):
     return json.dumps(normalize(entries), ensure_ascii=False, indent=2)
 
 
-def from_json(raw):
-    """Parse an exported file; raises ValueError on malformed JSON."""
+def parse_json(raw):
+    """Parse an exported file into the raw entry list, before any dedup.
+
+    from_json normalizes what it parses; an importer that tells the person
+    how many pairs the file really contributed has to count the file's own
+    list first (F21). Raises ValueError on malformed JSON.
+    """
     data = json.loads(raw)
     if isinstance(data, dict):
         data = data.get("snippets", [])
     if not isinstance(data, list):
         raise ValueError("snippets must be a JSON list")
-    return normalize(data)
+    return data
+
+
+def from_json(raw):
+    """Parse an exported file; raises ValueError on malformed JSON."""
+    return normalize(parse_json(raw))

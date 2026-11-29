@@ -28,6 +28,8 @@ AUTOSTART_LNK = os.path.join(
     os.environ.get("APPDATA", ""),
     "Microsoft", "Windows", "Start Menu", "Programs", "Startup",
     "VibeForma.lnk")
+# The last worker started by ensure_autostart; joined by tests, not by callers.
+_AUTOSTART_THREAD: threading.Thread | None = None
 
 
 def setup_logging(console: bool) -> logging.Logger:
@@ -174,28 +176,68 @@ def beep(freq: int, dur_ms: int) -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
-def ensure_autostart(create: bool) -> None:
-    """Manage the logon shortcut from the settings checkbox."""
-    log = setup_logging(False)
+def _ps_quote(value: str) -> str:
+    """A PowerShell single-quoted literal: an embedded quote is doubled."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def build_autostart_command(lnk: str, target: str, args: str,
+                            workdir: str) -> str:
+    """The PowerShell one-liner that writes the logon shortcut.
+
+    Every path goes through _ps_quote, so an apostrophe in a user profile
+    name (O'Brien) stays a literal instead of closing the string.
+    """
+    return ("$ws=New-Object -ComObject WScript.Shell;"
+            f"$l=$ws.CreateShortcut({_ps_quote(lnk)});"
+            f"$l.TargetPath={_ps_quote(target)};"
+            f"$l.Arguments={_ps_quote(args)};"
+            f"$l.WorkingDirectory={_ps_quote(workdir)};"
+            "$l.Save()")
+
+
+def _apply_autostart(create: bool, log: logging.Logger) -> None:
+    """Do the shortcut work and log the truth about its outcome."""
     try:
         if create and not os.path.exists(AUTOSTART_LNK):
-            ps = (f"$ws=New-Object -ComObject WScript.Shell;"
-                  f"$l=$ws.CreateShortcut('{AUTOSTART_LNK}');"
-                  f"$l.TargetPath='{AUTOSTART_TARGET}';"
-                  f"$l.Arguments='{AUTOSTART_ARGS}';"
-                  f"$l.WorkingDirectory='{SERVICE_DIR}';"
-                  f"$l.Save()")
+            ps = build_autostart_command(AUTOSTART_LNK, AUTOSTART_TARGET,
+                                         AUTOSTART_ARGS, SERVICE_DIR)
             # The command is built here from fixed paths, not from input.
-            subprocess.run(  # noqa: S603 - a fixed PowerShell command, no user input
+            r = subprocess.run(  # noqa: S603 - a fixed PowerShell command, no user input
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",  # noqa: S607
                  "-Command", ps],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace",
                 creationflags=0x08000000, timeout=30, check=False)
-            log.info("Autostart shortcut created")
+            if r.returncode == 0 and os.path.exists(AUTOSTART_LNK):
+                log.info("Autostart shortcut created")
+            else:
+                # A zero exit without the file is still a failure to report.
+                err = (r.stderr or "").strip().replace("\r", " ").replace(
+                    "\n", " ")[:200]
+                log.warning("Autostart shortcut not created: exit %s, "
+                            "lnk exists: %s, stderr: %s",
+                            r.returncode, os.path.exists(AUTOSTART_LNK),
+                            err or "-")
         elif not create and os.path.exists(AUTOSTART_LNK):
             os.remove(AUTOSTART_LNK)
             log.info("Autostart shortcut removed")
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError) as e:  # timeout included
         log.warning("Autostart management: %s", e)
+
+
+def ensure_autostart(create: bool) -> None:
+    """Manage the logon shortcut off the caller's thread (card-382 F31).
+
+    PowerShell can take seconds; the HUD thread that saves settings must keep
+    painting. The worker logs the verified outcome, never an assumed one.
+    """
+    global _AUTOSTART_THREAD
+    log = setup_logging(False)
+    _AUTOSTART_THREAD = threading.Thread(
+        target=_apply_autostart, args=(create, log),
+        name="autostart-manager", daemon=True)
+    _AUTOSTART_THREAD.start()
 
 
 class SingleInstance:

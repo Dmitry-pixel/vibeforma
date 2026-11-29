@@ -8,7 +8,7 @@ from typing import Any
 import dictionary
 import snippets
 
-VERSION = "0.5.12"
+VERSION = "0.5.13"
 
 SERVICE_DIR = os.path.dirname(os.path.abspath(__file__))
 # The service folder holds run.cmd and main.py both in a source checkout
@@ -104,6 +104,10 @@ DEFAULTS = {
     # absolute path only. Validity is computed when the list is drawn; an old
     # config without this key reads as an empty list.
     "model_folders": [],
+    # Dictation engine (card-385): whisper is shipped; gigaam is optional and
+    # present only where its package and torch are installed.
+    "engine": "whisper",                # whisper | gigaam
+    "gigaam_model": "v4_rnnt",          # v4_rnnt (WER) | v4_ctc (speed)
     "device": "cuda",
     "compute_type": "float16",
     "language": "en",                   # pinned exactly: a LANGS code, never guessed

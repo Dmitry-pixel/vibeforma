@@ -112,3 +112,45 @@ def test_progress_ramp_controls_the_start():
         == hud.progress_percent(0.2)
 
 
+# -- speech indicator from live["vad"] (card-383, audit card-354 F6) -------
+def test_vad_indicator_lights_at_the_threshold_and_goes_out_below():
+    assert hud.VAD_SPEECH_P == 0.5
+    assert hud.vad_indicator({"vad": 0.0})["lit"] is False
+    assert hud.vad_indicator({"vad": 0.499})["lit"] is False
+    assert hud.vad_indicator({"vad": hud.VAD_SPEECH_P})["lit"] is True
+    assert hud.vad_indicator({"vad": 0.9})["lit"] is True
+
+
+def test_vad_indicator_changes_its_form_between_silence_and_speech():
+    quiet = hud.vad_indicator({"vad": 0.0})
+    speech = hud.vad_indicator({"vad": 0.9})
+    assert quiet["lit"] is False and speech["lit"] is True
+    assert quiet["color"] != speech["color"]
+
+
+def test_vad_indicator_survives_missing_or_broken_values():
+    for st in ({}, {"vad": None}, {"vad": "x"}, {"vad": -1}):
+        assert hud.vad_indicator(st)["lit"] is False, st
+
+
+def test_dictated_text_never_reaches_the_indicator():
+    st = {"vad": 0.9, "partial": "secret words", "draft": "draft words",
+          "subtitles": ["a phrase"], "last": "the last phrase"}
+    view = hud.vad_indicator(st)
+    assert view == hud.vad_indicator({"vad": 0.9})
+    # the view carries flags and colours only, never a text to display
+    for value in view.values():
+        assert not isinstance(value, str) or value.startswith("#")
+
+
+def test_indicator_state_never_moves_the_layout():
+    # The dot lives inside the fixed-height level row: no vad value adds a
+    # text line or shifts the timer column, and the panel geometry stays
+    # driven by the text alone.
+    for st in ({"vad": 0.0}, {"vad": 0.9}, {"vad": "x"}):
+        assert "text" not in hud.vad_indicator(st)
+    assert hud.panel_lines("short phrase") == hud.BASE_TEXT_LINES
+    assert hud.panel_height(hud.BASE_H, hud.BASE_TEXT_LINES) == hud.BASE_H
+    assert hud.TIMER_WIDTH == 8
+
+

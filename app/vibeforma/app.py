@@ -54,6 +54,8 @@ def _say(err: TextIO, message: str, *, end: str = "\n",
 
 def transcribe_help() -> str:
     """The CLI contract, printable without reading a source file."""
+    import file_jobs
+    media = ", ".join(ext.lstrip(".") for ext in file_jobs.SUPPORTED_MEDIA)
     return (
         "VibeForma file transcription\n"
         "\n"
@@ -73,7 +75,7 @@ def transcribe_help() -> str:
         "  --force                overwrite an existing output file\n"
         "  --help                 print this contract\n"
         "\n"
-        "The file may be audio or video: mp4, mkv, mov, webm, mp3, wav, m4a.\n"
+        f"The file may be audio or video: {media}.\n"
         "A running service is required; the call goes over the current user's\n"
         "named pipe and never opens a port. Progress goes to stderr, the result\n"
         "to stdout as a file path (or JSON with --json).\n"

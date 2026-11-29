@@ -6,6 +6,7 @@ a GUI or a keyboard backend. The wizard itself is a Toplevel on the HUD
 thread; it only polls the shared live view.
 """
 import contextlib
+import threading
 
 from keymap import (
     MODIFIER_ORDER,
@@ -22,6 +23,14 @@ RESERVED = frozenset({
 })
 DEFAULT_HOTKEY = "ctrl+alt+space"
 TEST_SECONDS = 4.0
+# The panel bar maps an RMS level to a fraction with this gain (app/hud.py
+# _tick); the wizard quotes the same number, so both read one scale.
+LEVEL_GAIN = 12.0
+
+
+def level_percent(level) -> int:
+    """Panel-scale percent of an RMS level: min(1, level * LEVEL_GAIN) * 100."""
+    return int(round(min(1.0, float(level or 0.0) * LEVEL_GAIN) * 100))
 
 
 def hotkey_tokens(combo):
@@ -130,6 +139,7 @@ class OnboardingWindow:
         self._capturing = False
         self._pressed = []
         self._closed = False
+        self._test_thread = None
 
         self.win = tk.Toplevel(master)
         self.win.title(self.tr("onboarding.title"))
@@ -220,14 +230,22 @@ class OnboardingWindow:
             self.v_lang.get(), self.choices["language"])
 
     def _build_microphone(self, tk):
-        names = [""] + (self.svc.input_device_names() or [])
-        current = self.choices.get("input_device", "")
-        self.v_dev = tk.StringVar(value=current)
+        # The system device is labelled, as in settings (settings_window),
+        # and maps back to "" when saved; an empty item is unreadable.
+        default_label = self.tr("settings.device_default")
+        self._device_by_name = {default_label: ""}
+        for name in self.svc.input_device_names() or []:
+            self._device_by_name[name] = name
+        current = str(self.choices.get("input_device", ""))
+        shown = next((disp for disp, value in self._device_by_name.items()
+                      if value == current), default_label)
+        self.v_dev = tk.StringVar(value=shown)
         tk.Label(self.body, text=self.tr("settings.device"),
                  bg="#16181D", fg="#D5D9E0").pack(anchor="w", pady=(2, 0))
-        tk.OptionMenu(self.body, self.v_dev, *names,
+        tk.OptionMenu(self.body, self.v_dev, *self._device_by_name,
                       command=lambda _v: self.choices.update(
-                          input_device=self.v_dev.get())
+                          input_device=self._device_by_name.get(
+                              self.v_dev.get(), ""))
                       ).pack(anchor="w", pady=(0, 8))
         self.v_level = tk.StringVar(value=self.tr("onboarding.level", pct=0))
         tk.Label(self.body, textvariable=self.v_level, bg="#16181D",
@@ -261,21 +279,32 @@ class OnboardingWindow:
 
     # -- microphone test --------------------------------------------------
     def _toggle_test(self):
-        if self.live.get("test_state") == "recording":
-            self.svc.stop_mic_test()
+        """Mic button: the service call runs off the Tk thread, as in the HUD.
+
+        Opening a busy or slow device holds start_recording() for seconds and
+        the wizard freezes with it; _tick renders the outcome from live, so the
+        callback only has to hand the call over.
+        """
+        if self._test_thread is not None and self._test_thread.is_alive():
             return
-        if self.svc.start_mic_test():
-            self.btn_test.configure(text=self.tr("onboarding.stop"))
-            self.test_lbl.configure(text=self.tr("onboarding.test_recording"))
-        else:
-            self.test_lbl.configure(text=self.tr("onboarding.test_wait"))
+        if self.live.get("test_state") == "recording":
+            self._test_thread = self._spawn_test(self.svc.stop_mic_test)
+            return
+        self.test_lbl.configure(text=self.tr("onboarding.test_wait"))
+        self._test_thread = self._spawn_test(self.svc.start_mic_test)
+
+    def _spawn_test(self, work):
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        return thread
 
     def _show_test(self):
         state = self.live.get("test_state") or ""
         if state == "recording":
             self.v_level.set(self.tr("onboarding.level",
-                                     pct=int(round(100 * float(
-                                         self.live.get("level") or 0)))))
+                                     pct=level_percent(self.live.get("level"))))
+            self.btn_test.configure(text=self.tr("onboarding.stop"))
+            self.test_lbl.configure(text=self.tr("onboarding.test_recording"))
             return
         self.v_level.set(self.tr("onboarding.level", pct=0))
         self.btn_test.configure(text=self.tr("onboarding.test"))

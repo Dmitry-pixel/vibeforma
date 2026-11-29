@@ -301,6 +301,19 @@ def collect(cfg=None):
     return _header(config_mod), items
 
 
+# A packed build is a windowed exe: ``--doctor`` from it has no console, so
+# the printed report is invisible. The module docstring promises the file in
+# %TEMP%; the caller (app.py) passes no path, so the branch lives here (F81).
+FROZEN_REPORT_NAME = "vibeforma-doctor.txt"
+
+
+def frozen_report_path():
+    """The %TEMP% report path for a packed build, None when run from source."""
+    if not getattr(sys, "frozen", False):
+        return None
+    return os.path.join(tempfile.gettempdir(), FROZEN_REPORT_NAME)
+
+
 def main(report_path=None) -> int:
     """Print the report; optionally write it to a file (the packed build)."""
     with contextlib.suppress(AttributeError, OSError):
@@ -308,6 +321,8 @@ def main(report_path=None) -> int:
     header, items = collect()
     text = render(header, items)
     print(text)
+    if not report_path:
+        report_path = frozen_report_path()
     if report_path:
         try:
             with open(report_path, "w", encoding="utf-8") as f:

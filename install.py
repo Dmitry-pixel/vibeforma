@@ -101,6 +101,8 @@ from install_steps import (
     cleanup_fresh,
     copy_app,
     copy_test_wav,
+    gigaam_install,
+    gigaam_step,
     make_venv,
     model_step,
     pip_install,
@@ -139,7 +141,7 @@ __all__ = [
     ask_console, backup_target, check_arch, check_disk,
     check_python_version, check_windows, check_writable, choose_setup,
     choose_target, cleanup_fresh, copy_app, copy_test_wav, default_model,
-    detect_compute, free_bytes, hf_hub_cache_dir,
+    detect_compute, free_bytes, gigaam_install, gigaam_step, hf_hub_cache_dir,
     installer_language, installer_text,
     language_from_locale, legacy_detected, legacy_dir, log_path_default,
     looks_like_install, make_shortcuts, make_venv,
@@ -284,6 +286,8 @@ def run(args, log):
         step(log, "Dependencies (pip)",
              f"pip install -r {requirements_file(device)}",
              lambda: pip_install(target, vp, device, log))
+        # its own log block: a soft failure keeps Whisper and names the reason
+        gigaam_step(target, vp, log)
         if local_model:
             log.write("")
             log.write(f"[step] Model {model} - stays as configured, "
@@ -315,8 +319,8 @@ def run(args, log):
         log.write(f"[X] Installation stopped at step '{error.title}': {error.reason}")
         if backup is not None:
             keep_backup = rollback_existing(
-                target, backup, device, log,
-                make_venv=make_venv, pip_install=pip_install)
+                target, backup, device, log, make_venv=make_venv,
+                pip_install=pip_install, gigaam_install=gigaam_install)
         else:
             # the log handle would keep logs/install.log locked, so the
             # fresh-install cleanup could not remove the target folder

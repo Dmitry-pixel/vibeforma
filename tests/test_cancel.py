@@ -137,6 +137,45 @@ def test_esc_while_recording_stops_and_drops_the_buffer():
     assert watcher.events == ["start", "stop"]
 
 
+def test_esc_on_a_system_take_names_the_wav_that_stays(tmp_path):
+    # F33: a cancelled system take keeps its WAV on disk, so the notice says
+    # the file stays instead of promising that nothing was saved.
+    svc, _watcher = make_service()
+    wav = tmp_path / "take.wav"
+    wav.write_bytes(b"RIFF fake take")
+    rec = FakeRecorder()
+    rec._source = "system"
+    rec.recording_path = lambda: str(wav)
+    svc.recorder = rec
+    svc._set_state(STATE_RECORDING)
+
+    svc.cancel_recording()
+
+    assert rec.stopped is True
+    assert wav.is_file()                # the kept file is the fact the text names
+    message = svc.live["last"]
+    assert message == svc.tr("notify.cancelled_recording_system",
+                             path=str(wav))
+    assert str(wav) in message
+    assert message != CANCELLED
+    assert svc.tray.messages == [message]
+
+
+def test_esc_on_a_mic_take_keeps_the_plain_cancel_text(tmp_path):
+    # F33: the honest wording belongs to the system take only; a microphone
+    # take never wrote a kept WAV, so its text stays exactly as it was.
+    svc, _watcher = make_service()
+    rec = FakeRecorder()              # no _source: a microphone take
+    rec.recording_path = lambda: str(tmp_path / "never-written.wav")
+    svc.recorder = rec
+    svc._set_state(STATE_RECORDING)
+
+    svc.cancel_recording()
+
+    assert svc.live["last"] == CANCELLED
+    assert svc.tray.messages == [CANCELLED]
+
+
 def test_esc_while_recognizing_drops_the_result(monkeypatch):
     inserted = []
 

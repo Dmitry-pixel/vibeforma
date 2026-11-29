@@ -7,6 +7,13 @@ from pathlib import Path
 import pytest
 
 import install
+import uninstall
+from install_env import (
+    KEEP_DATA_DIRS,
+    KEEP_DATA_FILES,
+    KEEP_DATA_LEFTOVERS,
+    target_state,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,21 +28,25 @@ def isolate_installer(monkeypatch):
 class FakeRun:
     """Stand-in for subprocess.run: green unless a marker matches a failure."""
 
-    def __init__(self, failures=(), on_call=None):
+    def __init__(self, failures=(), on_call=None, venv_python="3.11.9"):
         self.calls = []
         self.failures = list(failures)
         self.on_call = on_call
+        self.venv_python = venv_python
 
     def __call__(self, args, **kwargs):
         args = list(args)
         self.calls.append(args)
         line = " ".join(str(part) for part in args)
+        # a -c probe answers like the child would; the GigaAM step reads the
+        # version of the .venv interpreter from it
+        out = f"{self.venv_python}\n" if "-c" in args else ""
         if self.on_call is not None:
             self.on_call(args, line)
         for marker, code, message in self.failures:
             if marker in line:
                 return subprocess.CompletedProcess(args, code, "", message)
-        return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, out, "")
 
 
 def install_argv(monkeypatch, target, log, *extra):
@@ -287,6 +298,90 @@ def test_target_state_fresh_logs_path_but_not_a_folder(tmp_path):
         install.target_state(target)
 
 
+def test_keep_data_residue_names_match_the_uninstaller():
+    """The accepted residue is exactly what --keep-data leaves (F76)."""
+    assert set(KEEP_DATA_FILES) == set(uninstall.DATA_FILES)
+    assert set(KEEP_DATA_DIRS) == set(uninstall.DATA_DIRS)
+    assert set(KEEP_DATA_LEFTOVERS) <= set(uninstall.SELF_FILES)
+
+
+def test_target_state_fresh_after_a_keep_data_uninstall(tmp_path):
+    """The uninstaller's promise: a reinstall reuses the kept data (F76)."""
+    target = tmp_path / "vf"
+    target.mkdir()
+    for name in KEEP_DATA_FILES:
+        (target / name).write_text("{}", encoding="utf-8")
+        (target / (name + ".tmp")).write_text("{}", encoding="utf-8")
+    for name in KEEP_DATA_DIRS:
+        (target / name).mkdir()
+    (target / "logs" / "install.log").write_text("run stopped", encoding="utf-8")
+
+    assert target_state(target) == "fresh"
+
+
+def test_target_state_leftover_code_is_not_keep_data_residue(tmp_path):
+    """A folder holding someone's .py is foreign, not an uninstalled product."""
+    target = tmp_path / "vf"
+    target.mkdir()
+    (target / "config.json").write_text("{}", encoding="utf-8")
+    (target / "notes.py").write_text("mine", encoding="utf-8")
+    with pytest.raises(install.InstallError, match="not empty"):
+        install.target_state(target)
+
+
+def test_target_state_residue_data_name_as_a_file_is_refused(tmp_path):
+    """models/ is a folder of the product; a file with that name is not residue."""
+    target = tmp_path / "vf"
+    target.mkdir()
+    (target / "models").write_text("not the models folder", encoding="utf-8")
+    with pytest.raises(install.InstallError, match="not empty"):
+        install.target_state(target)
+
+
+@pytest.mark.windows
+def test_reinstall_into_a_keep_data_residue_folder_reuses_the_data(
+        monkeypatch, tmp_path):
+    """End to end: the leftover folder installs and its data survives (F76)."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    target.mkdir()
+    (target / "config.json").write_text('{"hotwords": "VibeForma"}',
+                                        encoding="utf-8")
+    (target / "history.jsonl").write_text('{"ts": 1}\n', encoding="utf-8")
+    (target / "models" / "payload.bin").parent.mkdir()
+    (target / "models" / "payload.bin").write_bytes(b"model")
+    (target / "logs").mkdir()
+    install_argv(monkeypatch, target, log)
+    fake = FakeRun()
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 0
+
+    assert "OK (fresh install)" in log.read_text(encoding="utf-8")
+    assert (target / "main.py").is_file()
+    assert (target / "history.jsonl").read_text(encoding="utf-8") == '{"ts": 1}\n'
+    assert (target / "models" / "payload.bin").read_bytes() == b"model"
+
+
+@pytest.mark.windows
+def test_a_foreign_folder_is_still_refused_before_any_write(
+        monkeypatch, tmp_path):
+    """Accepting residue must not turn the gate into an blanket overwrite."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    target.mkdir()
+    (target / "config.json").write_text("{}", encoding="utf-8")
+    (target / "ledger.xlsx").write_bytes(b"my books")
+    install_argv(monkeypatch, target, log)
+    fake = FakeRun()
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 1
+
+    assert (target / "ledger.xlsx").is_file()
+    assert not (target / "main.py").exists()
+    assert fake.calls == []
+    assert "Preflight failed" in log.read_text(encoding="utf-8")
+
+
 @pytest.mark.windows
 def test_failed_run_fresh_logs_left_behind_still_allows_a_rerun(
         monkeypatch, tmp_path):
@@ -400,6 +495,79 @@ def test_install_rollback_keeps_backup_when_restore_fails(
     assert install.os.path.isdir(kept_at)
     assert (Path(kept_at) / "main.py").read_text(encoding="utf-8") == (
         "old main")
+
+
+@pytest.mark.windows
+def test_rollback_repeats_the_gigaam_step(monkeypatch, tmp_path):
+    """The wheels the attempt installed went with .venv: rebuild them too."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    target.mkdir()
+    (target / "main.py").write_text("old main", encoding="utf-8")
+    (target / "run.cmd").write_text("old run", encoding="utf-8")
+    (target / "config.json").write_text(
+        '{"model": "large-v3"}', encoding="utf-8")
+    install_argv(monkeypatch, target, log)
+    fake = FakeRun(failures=[("local_dir=dest", 1, "no network")],
+                   on_call=lambda args, line: (
+                       venv_probe(target) if "-m venv" in line else None))
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 1
+
+    gigaam_pip = [line for line in flat_calls(fake)
+                  if "requirements-gigaam.txt" in line]
+    # once in the attempt (after the base dependencies), once in the
+    # rebuild of .venv against the restored requirements
+    assert len(gigaam_pip) == 2
+    lines = log.read_text(encoding="utf-8").splitlines()
+    logged = [i for i, row in enumerate(lines)
+              if "requirements-gigaam.txt" in row and " -r " in row]
+    assert len(logged) == 2
+    restored = next(i for i, row in enumerate(lines)
+                    if "previous files restored" in row)
+    rebuilt = next(i for i, row in enumerate(lines)
+                   if ".venv rebuilt from the restored requirements" in row)
+    assert logged[0] < restored < logged[1] < rebuilt
+
+
+@pytest.mark.windows
+def test_a_failed_gigaam_step_still_finishes_the_install(
+        monkeypatch, tmp_path):
+    """A missing wheel leaves Whisper working and never stops the chain."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    install_argv(monkeypatch, target, log)
+    fake = FakeRun(failures=[("requirements-gigaam.txt", 1, "no wheel")])
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 0
+
+    text = log.read_text(encoding="utf-8")
+    assert "GigaAM dependencies were not installed" in text
+    assert "the install continues; dictation stays on Whisper" in text
+    marker = json.loads(
+        (target / install.INSTALL_MARKER).read_text(encoding="utf-8"))
+    assert marker["complete"] is True
+    assert shortcuts_called(fake)
+
+
+@pytest.mark.windows
+def test_python_310_skips_the_gigaam_step_and_finishes(monkeypatch, tmp_path):
+    """torch 2.15 has no cp310 wheel: the step is named and the run goes on."""
+    import install_steps
+
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    install_argv(monkeypatch, target, log)
+    # the reused .venv carries Python 3.10 whatever runs the installer
+    fake = FakeRun(venv_python="3.10.14")
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 0
+
+    assert install_steps.GIGAAM_SKIP_LINE in log.read_text(encoding="utf-8")
+    assert not any("requirements-gigaam.txt" in line for line in flat_calls(fake))
+    marker = json.loads(
+        (target / install.INSTALL_MARKER).read_text(encoding="utf-8"))
+    assert marker["complete"] is True
 
 
 @pytest.mark.windows

@@ -148,6 +148,17 @@ def test_check_fails_loud_as_a_subprocess(tmp_path):
     assert "outside the app/ whitelist" in proc.stderr
 
 
+def test_every_vendored_gigaam_file_is_whitelisted():
+    """The vendored package ships as a whole: 13 modules and its LICENSE."""
+    app = os.path.join(ROOT, "app", "gigaam")
+    vendored = sorted(name for name in os.listdir(app)
+                      if os.path.isfile(os.path.join(app, name)))
+    assert any(name.endswith(".py") for name in vendored)
+    assert "LICENSE" in vendored
+    expected = {"app/gigaam/" + name for name in vendored}
+    assert expected <= set(release.APP_FILES)
+
+
 def test_whitelist_matches_the_committed_app_tree():
     """The whitelist must equal the committed app/ inventory.
 

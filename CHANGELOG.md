@@ -1,3 +1,205 @@
+## 0.5.13 — 2026-11-29
+
+### Added
+- **GigaAM is a second dictation engine.** `engine` in `config.json` is
+  `whisper` (the default) or `gigaam`; the tray gets an **Engine** submenu
+  and the Model tab gets an engine row, both showing the current engine and
+  naming the reason on an unavailable one. GigaAM carries two models,
+  `v4_rnnt` (more accurate) and `v4_ctc` (faster), chosen in settings and
+  stored as `gigaam_model`; the weights are 464 MB and are downloaded on the
+  first load into `models\gigaam`, so a switched engine answers after that
+  download and never before. GigaAM understands Russian and English only: the
+  recognition language is limited to `ru` and `en` while it is the dictation
+  engine, and a fixed language outside them rolls back to Whisper with the
+  reason. Files, the local HTTP API, history re-recognition and the model
+  manager keep using Whisper, which is why both models stay in memory
+  (about 0.5 GB more). GigaAM segments carry no `avg_logprob`,
+  `no_speech_prob` or `compression_ratio`, so their doubtful words are never
+  flagged for review. Measured on the reference CPU against the 12.5 s test
+  phrase: the final pass 0.92 s (RTF 0.074) with every word correct, a 10 s
+  live tail 0.77 s, a warm load 5.45 s.
+- **GigaAM ships with the install.** The package itself is vendored as
+  `app/gigaam/` (upstream commit, MIT license, 13 modules) and imports
+  without pip; its wheels — torch and torchaudio `2.15.0+cpu` /
+  `2.11.1+cpu` plus hydra-core, omegaconf, sentencepiece, soundfile, tqdm —
+  are installed by a separate installer step from
+  `app/requirements-gigaam.txt` (pinned, hashed, from the CPU index, because
+  the `+cpu` build is not on PyPI). The step runs after the base
+  dependencies, repeats with a rollback and with an update, and asks for
+  about 1.6 GB of disk, which the free-space preflight now counts. torch
+  2.15 has no cp310 wheel, so on a `.venv` below Python 3.11 the step is
+  skipped with its own line in `install.log` and the install goes on; a
+  failed step never fails the install — it writes the reason and dictation
+  stays on Whisper. The installer also reads the venv interpreter, not its
+  own, so an update over an old install is judged by the Python that will
+  import the wheels.
+- **The engine is chosen in settings.** The Model tab shows **Dictation
+  engine** (Whisper, GigaAM (RU/EN)) with the current one marked, the reason
+  on the unavailable one and a switch that runs in the background under the
+  cycle gate; **GigaAM model** switches `v4_rnnt` / `v4_ctc` and rolls back
+  to the previous name on a failure; the recognition language menu keeps
+  only `ru` and `en` available under GigaAM and names the reason on the
+  others. The Whisper model rows and the model-update rows stay usable and
+  say they cover files, the HTTP API and history re-recognition. An open tab
+  follows a switch without being rebuilt.
+- **A take timeline, and a stall line when a phrase takes too long.**
+  Every dictation that reaches the final pass writes one INFO
+  `Take timeline:` line into `service.log`: the seconds of the recording and
+  of the tail, the chunk count and its queue wait, the model-lock wait, the
+  time to the first segment, decode, language and post-processing time, the
+  stop-to-ready total, its RTF and the process CPU time, one
+  `name:segments:chars:seconds` group per final pass with the tail last, the
+  voiced seconds of the tail by the service VAD, the model and the device.
+  A take longer than `STALL_THRESHOLD_S` (15 s) also writes a `Take stall:`
+  line with the chunk queue, the model lock, the power source and the GPU
+  memory, and dumps the stacks of every thread into the same log; a failed
+  dump never breaks the dictation. None of it carries the dictated text,
+  hotwords or window titles.
+- **The panel's caption keeps counting past the 96 % cap.** The progress
+  number is an estimate, so a slow phrase used to sit frozen at 96 % with no
+  sign of life; once the drawn value reaches the cap, the caption switches
+  from "recognizing" to the same words with growing seconds, and a stuck
+  number is no longer the only sign that the phrase is still being decoded.
+
+### Fixed
+- **Injected keys no longer start or close a hold-to-talk take.** The hold
+  hotkey filtered injected keys the way the toggle mode already did, so a
+  take ignored the app's own Shift+Insert, Ctrl+V, Ctrl+Insert and Ctrl+Z
+  and any external key injector; a physical key works as before, and an
+  injected release no longer closes the combination.
+- **Re-recognition during an update is refused, and the cancel message
+  tells the truth about a system take.** `retranscribe_last` now refuses in
+  the updating state as `retranscribe_draft` does, before any temporary
+  model is created or loaded; and `cancel_recording`, its docstring and the
+  cancel notice say that a system-audio take's WAV stays on disk instead of
+  claiming nothing was saved.
+- **A non-numeric update interval cannot kill the check, and a failed
+  restart is named as one.** `update_interval_h` is parsed like the model
+  check's interval — `null`, a string or a list falls back to the default
+  2 h and the background thread lives on — and a successful install whose
+  restart failed gets its own state and text, "installed but not restarted,
+  start it yourself", in the locales and the settings panel, instead of
+  `UPDATE_INSTALL_FAILED` and "not installed".
+- **The local API checks Host and Origin, and the flags it is given.**
+  A request with a foreign `Host` (DNS rebinding) is refused with 403
+  before authorization, while `127.0.0.1:<port>` and a missing or local
+  `Origin` pass and the token stays the barrier; a `/v1/audio/transcriptions`
+  request without `word_timestamps` follows `file_word_timestamps` instead
+  of `bool(None)`; `verbose_json` in any case (`Verbose_JSON`,
+  `VERBOSE_JSON`) returns the full schema; and the MCP tool reads
+  `word_timestamps` the way the API does, so `"false"` and `"0"` are false.
+- **Snippets and the export tell the truth.** A dictionary term without a
+  replacement no longer colours a snippet as a conflict; the import status
+  shows the number of pairs actually added and names the duplicates the file
+  lost; and a failed export shows its own message (a new key in en and ru)
+  and writes through a temporary file with `os.replace`, so the old file is
+  never truncated.
+- **Autostart no longer blocks the panel, and a path with an apostrophe
+  works.** The autostart call runs in a background thread, so saving
+  settings returns at once instead of waiting up to 30 s on PowerShell; the
+  path is quoted for PowerShell (single quotes doubled), the result is
+  checked by exit code and the presence of the `.lnk`, and the log and
+  notice never report "created" or "saved" after a refusal.
+- **The panel shows the speech indicator it promised.** The HUD reads the
+  frame-by-frame `live["vad"]` and lights a dot beside the level bar at a
+  probability of 0.5 or higher, going dark below it; the README row and the
+  HUD docstring now match the implementation, and the dead descriptions of
+  `Recorder.live()` are gone. The indicator carries no dictated text.
+- **The docstrings name the real network contacts and no invented
+  masking.** The package docstring lists the release check on
+  `api.github.com` (first pass after 90 s, then every 2 h under
+  `update_check`) and the installed-model revision check on Hugging Face
+  (every 24 h under `model_update_check`) instead of claiming the network is
+  used only for the first model download; `mask_token` no longer promises a
+  masking the product does not do.
+- **A history entry is deleted by its stamp, and a failed write or erase is
+  named as one.** Deleting an entry used the row's position in the snapshot,
+  so a shift while the full ring rotated could remove the wrong dictation;
+  the delete now addresses the record by its timestamp, as `replace()`
+  already did. `add()` reports success only after the record reached the
+  disk — a failed write drops the cache and the just-taken WAV instead of
+  leaving a phantom entry — `clear()` answers False and keeps the audio when
+  the file stays on disk, and the window says "partially deleted", "delete
+  failed" or "clear failed" instead of a false "deleted". A history file
+  with one bad UTF-8 line no longer stops loading or adding: that line is
+  skipped like a broken JSON line.
+- **A cancelled file job stays cancelled, its temp copy leaves, and its
+  metadata names the engine model.** A job cancelled during a pause could be
+  moved back to running by the pause handling and still write its result;
+  the transitions now run under the job lock with cancel, and a cancelled
+  job stays cancelled. The temporary source is removed on a cancel before
+  the start, on shutdown and on an early terminal exit, not only at the end;
+  a temporary job writes no text file beside its copy in `logs\` (the text
+  comes from `/jobs/<id>/result`); the job's single model line reports
+  `engine_model` first in the JSON metadata and on `/jobs`; and a trusted
+  source with an empty path, a UNC or device path, or a non-local disk is
+  refused.
+- **A WAV with an unusable sample rate is refused before anything is
+  allocated.** A crafted file declaring 100 Hz reached the resampler and the
+  buffer allocation before failing, and `/transcribe` answered a server
+  error; the rate is now checked against 8000–384000 Hz before the frames
+  are read and before any buffer is sized, the resampler refuses a source or
+  destination outside that range (NaN and infinity included), the estimated
+  output is capped at an hour of 16 kHz audio, and the HTTP route answers
+  400 "unusable WAV" with the reason, removes its temp file and returns to
+  idle.
+- **The uninstaller removes only its own files, refuses a live service, and
+  the batch survives a cancel.** The `-like` pattern compared the path with
+  doubled backslashes, so the Settings > Apps entry was never found; the
+  pattern now carries single backslashes and escapes the backtick.
+  `uninstall.py` and `uninstall.cmd` remove themselves only after a clean
+  pass (or after the batch has said its own goodbye), and a cancel answers
+  code 2 so the batch stays for a retry. Nothing is removed while the
+  service is alive — the pid comes from `service.lock` and `status.json` —
+  and a protected folder (`C:\Windows`, Program Files) stops the run before
+  any shortcut is touched. `--keep-data` really skips the question.
+- **A reinstall over a kept-data folder works, and a packaged doctor writes
+  its report to `%TEMP%`.** The folder left by `uninstall --keep-data` was
+  "not empty and not a VibeForma install", so a reinstall could not reuse
+  the saved model and history; the installer now accepts exactly that
+  residue — the marker, `run.cmd` and every `.py` removed, the data in
+  place — as a fresh install, while a foreign file still refuses the
+  folder. A frozen build's `--doctor` wrote its report next to the
+  executable and could fail on a read-only folder; it now goes to
+  `%TEMP%\vibeforma-doctor.txt` unless a path is given.
+- **The setup wizard accepts a one-letter hotkey, tests the microphone off
+  the UI thread, and its level bar matches the panel.**
+  `combo_to_pynput` wrapped a single letter in brackets, so a
+  `Ctrl+Shift+V`-style combination could not be recorded; a single ASCII key
+  is now emitted bare, while a non-ASCII letter keeps the old refusal.
+  "Test microphone" ran the capture on the Tk thread and froze the wizard;
+  it now starts in a background thread like the panel's microphone button,
+  and a second click while it runs is ignored. The level bar uses the
+  panel's gain (0.08 reads as 96 %), and the device list starts with the
+  named "System default" entry instead of an empty line.
+- **Reset restores every key it shows, a dictionary pair waits for Save,
+  and a missing device is not erased.** "Reset" left `text_rules` and
+  `http_api` at their previous values; it now writes their defaults. "Add"
+  and "Use selected" merged a dictionary pair into the live `cfg`, so a pair
+  could reach `config.json` without Save; they work on the draft and merge
+  by copy, and the draft is never overwritten from `cfg`. A saved input
+  device that is not in the current list is kept under its own name instead
+  of being blanked on save. The settings docstring names nine sections.
+- **After a save the AI block shows the minted key and the real port, the
+  location file publishes the live pipe, and a failed model switch goes
+  back to idle.** The AI note stayed "Key: -" until the tab was rebuilt; the
+  notes are now rebuilt on every save, the copy buttons read the config at
+  the click, and the instruction follows the bound port. `location.json`
+  published by a settings change left out the config and the pipe state;
+  all three `publish_location` paths now carry them. A model switch that
+  fails returns to idle with the previous model loaded and the hotkey alive
+  instead of staying in the loading state.
+- **The READMEs describe the behaviour the code has: the panel draft, the
+  Hugging Face revision check, the shim layout and every media format.** The
+  window-change path was documented as a clipboard notice in English and as
+  a paste dialog in Russian; both now say the text waits in the panel draft
+  with Edit, Copy, Insert and Cancel. Privacy names the 24 h
+  `huggingface.co` revision check and the configurable intervals; the
+  repository layout says `main.py` is an entry shim and the service lives in
+  `vibeforma/`; and the format lists in both READMEs and the `--transcribe`
+  help are built from `SUPPORTED_MEDIA` instead of a shorter hand-written
+  list.
+
 ## 0.5.12 — 2026-11-28
 
 ### Fixed

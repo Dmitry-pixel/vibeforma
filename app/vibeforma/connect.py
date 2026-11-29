@@ -16,13 +16,3 @@ def mcp_command(install_dir: str) -> str:
     beside main.py, not inside an app/ subfolder.
     """
     return os.path.join(install_dir, "mcp.cmd")
-
-
-def mask_token(token: str) -> str:
-    """A token shown in the window: never the whole secret."""
-    token = str(token or "")
-    if not token:
-        return ""
-    if len(token) <= 4:
-        return "*" * len(token)
-    return "*" * (len(token) - 4) + token[-4:]

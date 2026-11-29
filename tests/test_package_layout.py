@@ -74,7 +74,8 @@ def lock_entries(path):
         yield line, has_hash
 
 
-@pytest.mark.parametrize("name", ["requirements.txt", "requirements-cuda.txt"])
+@pytest.mark.parametrize("name", ["requirements.txt", "requirements-cuda.txt",
+                                  "requirements-gigaam.txt"])
 def test_dependency_locks_pin_every_package_with_hashes(name):
     path = os.path.join(APP, name)
     entries = list(lock_entries(path))

@@ -739,6 +739,11 @@ class ASR:
         # The last final take's language reading: what the audio sounded
         # like, never what recognition used. A partial never touches it.
         self.last_language_hint: dict[str, Any] | None = None
+        # The last final dictation pass's stage readings (card-320): the take
+        # timeline reads them right after the call, and a partial never
+        # touches them. ``first_segment_at`` is a monotonic stamp, 0 when the
+        # pass produced no segment at all.
+        self.last_timings: dict[str, float] = {}
 
     def load(self):
         """Load once; keep in memory for the whole service lifetime."""
@@ -771,6 +776,21 @@ class ASR:
     def model_name(self) -> str:
         """The model actually loaded; metadata reports this, not a request."""
         return str(self.cfg.get("model") or "")
+
+    def model_busy(self) -> bool:
+        """Whether a recognition pass holds the model right now.
+
+        Read by the stall snapshot. A non-blocking attempt answers at once:
+        a held lock says busy, a free one is taken and returned in the same
+        breath, so this can never delay a pass. An engine without a model is
+        never busy.
+        """
+        if self.model is None:
+            return False
+        acquired = self._lock.acquire(blocking=False)
+        if acquired:
+            self._lock.release()
+        return not acquired
 
     def _without_invented(self, segments: list[Segment]) -> list[Segment]:
         """The take without invented text; a suspect loop stays, named.
@@ -1104,9 +1124,17 @@ class ASR:
         is a known source of invented text: a segment the engine reads as
         non-speech whose text is a stop phrase or a loop is dropped before
         the service sees it. A partial keeps the raw preview.
+
+        The final pass records its stage readings on ``last_timings`` for the
+        take timeline (card-320): the wait for the model lock, the engine's
+        work up to the language pass, the language pass itself and the stamp
+        of the first segment. A partial writes none of them.
         """
+        entered = time.monotonic()
         with self._lock:
+            lock_wait = time.monotonic() - entered
             t0 = time.time()
+            work = time.monotonic()
             lang = self._language()
             if partial:
                 segments, info = self._transcribe_impl(
@@ -1119,15 +1147,32 @@ class ASR:
                     temperature=temperature, log_windows=True)
                 self.log.info("Final pass preset: %s (beam %d)",
                               preset, beam)
-            collected = [_segment(seg) for seg in segments]
+            collected: list[Segment] = []
+            first_segment_at = 0.0
+            for seg in segments:
+                if not collected:
+                    first_segment_at = time.monotonic()
+                collected.append(_segment(seg))
             if not partial:
                 collected = self._without_invented(collected)
                 collected = self._without_invented_tail(audio, collected)
+            decode_s = time.monotonic() - work
             text = "".join(seg.text for seg in collected).strip()
+            language_s = 0.0
             if not partial:
                 self.last_segments = collected
+                language_started = time.monotonic()
                 self.last_language_hint = (
                     self._detect_language_hint(audio, lang) if text else None)
+                language_s = time.monotonic() - language_started
+                self.last_timings = {
+                    "lock_wait_s": lock_wait,
+                    "decode_s": decode_s,
+                    "language_s": language_s,
+                    "first_segment_at": first_segment_at,
+                    "segments": float(len(collected)),
+                    "chars": float(len(text)),
+                }
             if verbose:
                 self.log.info(
                     "Transcription: audio %.1f s, recognition %.2f s, lang=%s",

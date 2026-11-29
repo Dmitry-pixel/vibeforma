@@ -131,9 +131,11 @@ downloaded from the internet. Nothing else is downloaded.
 
 ## The text was not pasted
 
-The active window changed while you spoke. VibeForma asks where to put the
-text; **Copy** leaves it in the clipboard and the tray says so. Turn off
-"ask where to paste" in Settings → **System** to copy silently in that case.
+The active window changed while you spoke. By default no dialog appears:
+the text waits in the panel draft, where **Insert** pastes it, **Copy**
+takes it to the clipboard and **Cancel** discards it. Turn off
+"ask where to paste" in Settings → **System** to leave it in the
+clipboard instead of showing the draft; the tray announces the copy.
 Pasting defaults to Shift+Insert, which is layout-independent.
 
 ## The update is not applied

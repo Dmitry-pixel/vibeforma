@@ -163,7 +163,7 @@ except ImportError:
 
 tray = importlib.import_module("tray")
 
-SUBMENU_KEYS = ("tray.input_device", "tray.model", "tray.lang")
+SUBMENU_KEYS = ("tray.input_device", "tray.model", "tray.engine", "tray.lang")
 
 
 class StubService:
@@ -175,6 +175,11 @@ class StubService:
         self.pending_update = None
         self.devices = ["Mic One", "Mic Two"]
         self.model = "small"
+        self.engine = "whisper"
+        self.engine_items = [
+            ("whisper", "Whisper", True),
+            ("gigaam", "GigaAM (RU/EN)", True),
+        ]
         self.calls: list[tuple[str, str]] = []
 
     def tr(self, key, **values):
@@ -195,6 +200,15 @@ class StubService:
     def set_model(self, name):
         self.calls.append(("model", name))
 
+    def current_engine(self):
+        return self.engine
+
+    def engine_choices(self):
+        return list(self.engine_items)
+
+    def set_engine(self, name):
+        self.calls.append(("engine", name))
+
     def set_language(self, code):
         self.calls.append(("lang", code))
 
@@ -207,7 +221,17 @@ class StubService:
 def menu():
     service = StubService()
     icon = tray.Tray(service, logging.getLogger("test_tray")).icon
-    return service, icon.menu
+    yield service, icon.menu
+    # pystray registers a window class named after id(icon) at construction
+    # and unregisters it only in the run() loop this test never starts. The
+    # icon is garbage after the test, and a later object can reuse its id()
+    # while the class is still registered: RegisterClassEx then answers 1410
+    # ("class already exists") and the tray fixture breaks at random. Release
+    # the class with the icon.
+    unregister = getattr(icon, "_unregister_class", None)
+    atom = getattr(icon, "_atom", None)
+    if unregister is not None and atom is not None:
+        unregister(atom)
 
 
 def pick(menu, key):
@@ -280,6 +304,40 @@ def test_model_submenu_marks_the_current_model(menu):
         name for i, name in enumerate(tray.MODELS) if i != current]
 
 
+def test_engine_submenu_lists_engines_and_switches(menu):
+    service, root = menu
+    children = list(pick(root, "tray.engine").submenu)
+    assert len(children) == len(service.engine_items)
+    for child, (_engine_id, label, _ok) in zip(
+            children, service.engine_items, strict=True):
+        assert child.text.endswith(label)
+    children[1](None)
+    assert service.calls == [("engine", service.engine_items[1][0])]
+
+
+def test_engine_submenu_marks_the_current_engine(menu):
+    service, root = menu
+    children = list(pick(root, "tray.engine").submenu)
+    current = [e for e, _l, _ok in service.engine_items].index(service.engine)
+    assert children[current].text != service.engine_items[current][1]
+    assert children[current].text.endswith(service.engine_items[current][1])
+    others = [child.text for i, child in enumerate(children) if i != current]
+    assert others == [label for i, (_e, label, _ok)
+                      in enumerate(service.engine_items) if i != current]
+
+
+def test_engine_submenu_disables_an_unavailable_engine(menu):
+    service, root = menu
+    service.engine_items = [
+        ("whisper", "Whisper", True),
+        ("gigaam",
+         "GigaAM (RU/EN) \u2014 the gigaam package is not installed", False),
+    ]
+    children = list(pick(root, "tray.engine").submenu)
+    assert children[0].enabled
+    assert not children[1].enabled
+
+
 def test_language_submenu_quick_codes_and_switch(menu):
     service, root = menu
     children = list(pick(root, "tray.lang").submenu)
@@ -301,3 +359,77 @@ def test_language_submenu_follows_the_configured_language(menu):
 def test_plain_actions_are_still_not_submenus(menu):
     _, root = menu
     assert pick(root, "tray.settings").submenu is None
+
+
+# -- card-354 F89: a failed tray model switch keeps dictation alive -----------
+
+
+def test_failed_model_switch_returns_to_idle_not_error(monkeypatch):
+    """The service must stay idle when a tray switch fails.
+
+    reload_model keeps the previous model serving and leaves the config
+    name as it was, so the worker returns to idle like the settings and
+    engine paths do; an error state would mute the hotkey ("Model is not
+    ready yet") for a model that still works.
+    """
+    import time
+    import types
+
+    import vibeforma
+    import vibeforma.settings_ops as settings_ops
+
+    monkeypatch.setattr(settings_ops, "save", lambda cfg: None)
+    notified: list[str] = []
+    states: list[str] = []
+    ops = settings_ops.SettingsOps()
+    ops.cfg = {"model": "small", "locale": "en"}
+    ops.log = logging.getLogger("test_tray")
+    ops.tray = types.SimpleNamespace(notify=notified.append)
+    ops.asr = types.SimpleNamespace(reload_model=lambda name: False)
+    ops.state = settings_ops.STATE_IDLE
+    ops._set_state = states.append
+    ops.tr = lambda key, **kw: key
+
+    ops.set_model("large")
+
+    deadline = time.time() + 5
+    while (len(states) < 2 or not notified) and time.time() < deadline:
+        time.sleep(0.02)
+    assert states == [settings_ops.STATE_LOADING, settings_ops.STATE_IDLE]
+    assert vibeforma.STATE_ERROR not in states
+    assert notified == ["notify.model_failed"]
+    assert ops.cfg["model"] == "small"
+
+
+def test_successful_model_switch_reports_the_new_model(monkeypatch):
+    """The same worker on success: idle, the old model kept, no error."""
+    import time
+    import types
+
+    import vibeforma.settings_ops as settings_ops
+
+    monkeypatch.setattr(settings_ops, "save", lambda cfg: None)
+    notified: list[str] = []
+    states: list[str] = []
+    ops = settings_ops.SettingsOps()
+    ops.cfg = {"model": "small", "locale": "en"}
+    ops.log = logging.getLogger("test_tray")
+    ops.tray = types.SimpleNamespace(notify=notified.append)
+
+    def reload(name):
+        ops.cfg["model"] = name
+        return True
+
+    ops.asr = types.SimpleNamespace(reload_model=reload)
+    ops.state = settings_ops.STATE_IDLE
+    ops._set_state = states.append
+    ops.tr = lambda key, **kw: key
+
+    ops.set_model("large")
+
+    deadline = time.time() + 5
+    while (len(states) < 2 or not notified) and time.time() < deadline:
+        time.sleep(0.02)
+    assert states == [settings_ops.STATE_LOADING, settings_ops.STATE_IDLE]
+    assert notified == ["notify.model_ok"]
+    assert ops.cfg["model"] == "large"

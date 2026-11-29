@@ -88,6 +88,179 @@ def test_install_uses_the_substituted_subprocess(monkeypatch, tmp_path):
     assert any("powershell" in line for line in flat)
 
 
+class RecordingLog:
+    """Collects the lines the installer would print; writes no file."""
+
+    def __init__(self):
+        self.lines = []
+
+    def write(self, message=""):
+        self.lines.append(message)
+
+
+# -- the GigaAM dependency step (card-398) ----------------------------------
+
+# the step asks the .venv interpreter, never the installer's own run
+PROBE = ["vp.exe", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"]
+CPU_INDEX = ["--extra-index-url", "https://download.pytorch.org/whl/cpu"]
+
+
+def test_gigaam_step_is_skipped_below_python_311(monkeypatch, tmp_path):
+    """The installer runs 3.14 here: the 3.10 answer belongs to the .venv."""
+    import install_steps
+
+    ran = []
+
+    def fake_run(cmd, log, **kwargs):
+        ran.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "3.10\n", "")
+
+    monkeypatch.setattr(install_steps, "run_logged", fake_run)
+    log = RecordingLog()
+
+    assert install.gigaam_install(str(tmp_path), "vp.exe", log) is True
+
+    assert ran == [PROBE]
+    assert install_steps.GIGAAM_SKIP_LINE in log.lines
+    assert install_steps.GIGAAM_SKIP_LINE == (
+        "GigaAM: Python 3.11+ required, step skipped")
+
+
+def test_gigaam_step_installs_the_lock_with_the_target_python(
+        monkeypatch, tmp_path):
+    import install_steps
+
+    seen = []
+
+    def fake_run(cmd, log, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "3.11\n", "")
+
+    monkeypatch.setattr(install_steps, "run_logged", fake_run)
+    log = RecordingLog()
+
+    assert install.gigaam_install(str(tmp_path), "vp.exe", log) is True
+
+    assert seen == [PROBE, ["vp.exe", "-m", "pip", "install",
+                            "--disable-pip-version-check", "-r",
+                            str(tmp_path / "requirements-gigaam.txt"),
+                            *CPU_INDEX]]
+    # a successful step writes no warning of its own
+    assert log.lines == []
+
+
+def test_gigaam_step_reads_the_venv_not_the_installer_version(
+        monkeypatch, tmp_path):
+    """An installer on 3.10 still installs when the reused .venv is 3.11+."""
+    import install_steps
+
+    monkeypatch.setattr(install_steps.sys, "version_info", (3, 10, 14))
+    seen = []
+
+    def fake_run(cmd, log, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "3.11\n", "")
+
+    monkeypatch.setattr(install_steps, "run_logged", fake_run)
+    log = RecordingLog()
+
+    assert install.gigaam_install(str(tmp_path), "vp.exe", log) is True
+
+    assert seen[0] == PROBE
+    assert "requirements-gigaam.txt" in " ".join(seen[1])
+    assert install_steps.GIGAAM_SKIP_LINE not in log.lines
+
+
+def test_gigaam_step_failure_is_a_warning_not_a_stop(monkeypatch, tmp_path):
+    import install_core
+    import install_steps
+
+    def boom(cmd, log, **kwargs):
+        if "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "3.11\n", "")
+        raise install_core.CommandFailed("pip install -r ...", 1, "no wheel")
+
+    monkeypatch.setattr(install_steps, "run_logged", boom)
+    log = RecordingLog()
+
+    assert install.gigaam_install(str(tmp_path), "vp.exe", log) is False
+
+    warning = next(line for line in log.lines
+                   if "GigaAM dependencies were not installed" in line)
+    assert "command exited with code 1" in warning
+    assert "Whisper" in warning
+
+
+def test_a_failed_version_probe_skips_pip(monkeypatch, tmp_path):
+    """An unanswerable probe is soft: no pip call, a named warning, no raise."""
+    import install_core
+    import install_steps
+
+    ran = []
+
+    def boom(cmd, log, **kwargs):
+        ran.append(list(cmd))
+        raise install_core.CommandFailed(PROBE[2], 1, "no such file")
+
+    monkeypatch.setattr(install_steps, "run_logged", boom)
+    log = RecordingLog()
+
+    assert install.gigaam_install(str(tmp_path), "vp.exe", log) is False
+
+    assert ran == [PROBE]
+    warning = next(line for line in log.lines
+                   if "GigaAM dependencies were not installed" in line)
+    assert "command exited with code 1" in warning
+    assert "Whisper" in warning
+
+
+def test_garbage_from_the_probe_is_a_warning_not_a_stop(monkeypatch, tmp_path):
+    """A probe that answers something unparsable never reaches pip either."""
+    import install_steps
+
+    monkeypatch.setattr(
+        install_steps, "run_logged",
+        lambda cmd, log, **kwargs: subprocess.CompletedProcess(cmd, 0, "", ""))
+    log = RecordingLog()
+
+    assert install.gigaam_install(str(tmp_path), "vp.exe", log) is False
+
+    assert any("GigaAM dependencies were not installed" in line
+               for line in log.lines)
+    assert install_steps.GIGAAM_SKIP_LINE not in log.lines
+
+
+@pytest.mark.windows
+def test_the_gigaam_step_runs_after_the_base_dependencies(
+        monkeypatch, tmp_path):
+    target = tmp_path / "vf"
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(" ".join(str(part) for part in args))
+        if "-c" in args:
+            return subprocess.CompletedProcess(args, 0, "3.11\n", "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(install.subprocess, "run", fake_run)
+    monkeypatch.setattr(install, "write_uninstall_entry", lambda *a, **k: True)
+    monkeypatch.setattr(install, "detect_compute", lambda cpu: ("cpu", "int8"))
+    monkeypatch.setattr(sys, "argv", [
+        "install.py", "--model", "small", "--target", str(target),
+        "--no-run", "--log", str(tmp_path / "install.log")])
+
+    assert install.main() == 0
+
+    base_at = next(i for i, line in enumerate(calls)
+                   if "requirements.txt" in line
+                   and "requirements-gigaam" not in line)
+    gigaam_at = next(i for i, line in enumerate(calls)
+                     if "requirements-gigaam.txt" in line)
+    assert base_at < gigaam_at
+    text = (tmp_path / "install.log").read_text(encoding="utf-8")
+    assert "[step] GigaAM (pip)" in text
+
+
 @pytest.mark.windows
 def test_selftest_flag_runs_the_service_gate(monkeypatch, tmp_path):
     target = tmp_path / "vf"

@@ -248,13 +248,21 @@ class HoldHotkey:
         self._worker.stop()
         self._tracker.reset()
 
-    def _down(self, key: object) -> None:
+    def _down(self, key: object, injected: bool = False) -> None:
         # Hook thread: only track the combo and post the event to the worker.
+        # pynput reports injected events as well (the app's own Shift+Insert,
+        # Ctrl+V, Ctrl+Insert, Ctrl+Z, and any external automation): like
+        # GlobalHotKeys in the toggle path, injected presses never open a
+        # recording, so an injected release also never closes one.
+        if injected:
+            return
         if self._tracker.press(key):
             self._worker.dispatch(lambda: self._fire(self._on_press),
                                   self._listener)
 
-    def _up(self, key: object) -> None:
+    def _up(self, key: object, injected: bool = False) -> None:
+        if injected:
+            return
         if self._tracker.release(key):
             self._worker.dispatch(lambda: self._fire(self._on_release),
                                   self._listener)

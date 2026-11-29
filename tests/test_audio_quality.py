@@ -87,6 +87,75 @@ def test_resampler_rejects_aliasing():
     assert alias_amplitude / _rms(source[400:-400]) <= 0.02
 
 
+def _pcm_wav(frames, rate, channels=1, sampwidth=2):
+    """PCM WAV bytes, written with a chosen header rate."""
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(sampwidth)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return out.getvalue()
+
+
+def test_resampler_refuses_rates_outside_the_sane_range():
+    # F85: a crafted header may claim any rate (wave.open reads rate=1 fine)
+    # and the output grows as n * 16000 / rate: the constructor refuses it
+    # before the filter allocates anything, NaN and inf included.
+    audio = pytest.importorskip("audio")
+    for rate in (1, 100, 7999, 384001, 0, -8000,
+                 float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            audio.Resampler(rate)
+    for rate in (8000, 16000, 44100, 48000, 384000):
+        assert audio.Resampler(rate).src_rate == float(rate)
+
+
+def test_resample_16k_refuses_the_crafted_rate_reproduction():
+    # F85: the verified reproduction -- 4000 samples at rate=100 became
+    # 650 081 output samples; now the insane rate is refused outright.
+    audio = pytest.importorskip("audio")
+    with pytest.raises(ValueError):
+        audio.resample_16k(np.zeros(4000, dtype=np.float32), 100)
+
+
+def test_resample_output_is_capped_before_allocation(monkeypatch):
+    # F85: 8000 Hz is inside the sane range, yet the output count is capped
+    # before process() allocates its tap windows. The cap is lowered for the
+    # test instead of building an hour-long buffer.
+    audio = pytest.importorskip("audio")
+    monkeypatch.setattr(audio, "RESAMPLE_MAX_OUTPUT_S", 0.1)
+    with pytest.raises(ValueError) as info:
+        audio.resample_16k(np.zeros(16000, dtype=np.float32), 8000)
+    assert "over the cap" in str(info.value)
+
+
+def test_load_wav_refuses_an_insane_header_rate(tmp_path):
+    # F85: the crafted file must be refused on the header rate, before the
+    # frames are resampled into a memory-exhausting buffer.
+    audio = pytest.importorskip("audio")
+    path = tmp_path / "crafted.wav"
+    path.write_bytes(_pcm_wav(b"\x00\x00" * 4000, 100))
+    with pytest.raises(ValueError) as info:
+        audio.load_wav_16k(str(path))
+    assert "rate" in str(info.value)
+
+
+def test_load_wav_still_accepts_real_rates(tmp_path):
+    # F85: the guard must not refuse the rates real files and devices carry.
+    audio = pytest.importorskip("audio")
+    for rate in (8000, 16000, 44100, 48000):
+        path = tmp_path / f"tone-{rate}.wav"
+        path.write_bytes(_pcm_wav(b"\x00\x00" * 800, rate))
+        out = audio.load_wav_16k(str(path))
+        assert out.dtype == np.float32
+        assert abs(len(out) - int(800 * SAMPLE_RATE / rate)) <= audio.Resampler(
+            rate).taps
+
+
 def test_refresh_devices_reinitializes(monkeypatch):
     audio = pytest.importorskip("audio")
     calls = {"terminate": 0, "initialize": 0}

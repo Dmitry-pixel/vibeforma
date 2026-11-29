@@ -7,15 +7,22 @@ Usage:
                                 and logs too
   uninstall.cmd --yes           no confirmation prompt
 
+Exit codes: 0 the removal is done, 1 refused or something stayed,
+2 cancelled at the prompt. The batch launcher removes itself only on 0,
+so a cancelled or failed run keeps its uninstaller for a retry.
+
 The uninstaller removes the shortcuts, the per-user "Settings > Apps" entry
 and everything the installer and the service created in the install folder.
 Without --remove-data the user's data stays - models, config.json, logs,
-history and statistics - so a reinstall can reuse them offline. With
---remove-data the folder is emptied and removed, and the installer accepts
-the same path as a fresh install.
+history and statistics - and the installer accepts that leftover folder as a
+fresh install, so a reinstall reuses them offline. With --remove-data the
+folder is emptied and removed, and the installer accepts the same path as a
+fresh install too.
 """
 import argparse
 import contextlib
+import ctypes
+import json
 import os
 import subprocess
 import sys
@@ -26,10 +33,21 @@ SERVICE_FILES = (
     "run.cmd", "uninstall.cmd", "uninstall.py", "mcp.cmd",
     "requirements.txt", "requirements-cuda.txt",
     "requirements.in", "requirements-cuda.in",
+    "requirements-gigaam.txt", "requirements-gigaam.in",
     "test_ru.wav", ".vibeforma-install.json",
 )
 # The copied folders, the bytecode cache of the first run and the venv.
-SERVICE_DIRS = ("assets", "locales", "vibeforma", "__pycache__", ".venv")
+SERVICE_DIRS = ("assets", "gigaam", "locales", "vibeforma", "__pycache__",
+                ".venv")
+# The uninstaller's own two files stay out of the removal pass: cmd.exe
+# reads the batch line by line, so deleting it mid-run kills the pause and
+# the exit code (the batch hands its own removal to a detached cleanup after
+# the pause), and this script must survive until the whole pass succeeded,
+# so a failed run stays repeatable.
+SELF_FILES = ("uninstall.cmd", "uninstall.py")
+# main() reports a cancelled confirmation with its own code: the launcher
+# keeps itself, and the folder, unless the run returned 0.
+CANCELLED = 2
 # Runtime state: a stale status.json or location.json points at a service
 # that is no longer there, so these go even when the user's data is kept.
 RUNTIME_FILES = ("service.lock", "status.json", "location.json")
@@ -84,8 +102,12 @@ def protected_reason(target):
                             ("ProgramFiles(x86)", "Program Files (x86)"),
                             ("ProgramData", "ProgramData")):
         value = os.environ.get(variable)
-        if value and path.startswith(_canon(value) + os.sep):
-            return label
+        if value:
+            # The folder itself is as protected as everything below it,
+            # like the installer's check names it.
+            base = _canon(value)
+            if path == base or path.startswith(base + os.sep):
+                return label
     profile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
     if path == _canon(profile):
         return "your user profile folder"
@@ -106,6 +128,49 @@ def running_inside_venv(target):
     return _canon(sys.executable).startswith(venv + os.sep)
 
 
+def _process_alive(pid):
+    """True when a process with this pid exists on this machine."""
+    if pid <= 0:
+        return False
+    windll = getattr(ctypes, "windll", None)
+    if windll is not None:
+        # QUERY_LIMITED_INFORMATION (0x1000) needs no rights on one's own
+        # process; a refused query still proves the pid belongs to a live
+        # process, only someone else's.
+        kernel32 = windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        return kernel32.GetLastError() == 5  # ERROR_ACCESS_DENIED
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def service_running(target):
+    """The pid of a live service for this folder, 0 when none is running.
+
+    Both places the service records its pid are read: the SingleInstance
+    lock and the status heartbeat. A removal that starts while the service
+    lives leaves a half-deleted folder the next run then refuses.
+    """
+    pids = set()
+    with (contextlib.suppress(OSError, ValueError),
+          open(os.path.join(target, "service.lock"), encoding="ascii") as f):
+        pids.add(int(f.read().strip() or 0))
+    with (contextlib.suppress(OSError, ValueError, TypeError,
+                            AttributeError),
+          open(os.path.join(target, "status.json"), encoding="utf-8") as f):
+        pids.add(int(json.load(f).get("pid") or 0))
+    for pid in sorted(pids):
+        if pid > 0 and _process_alive(pid):
+            return pid
+    return 0
+
+
 def _with_temp(paths):
     """A path and the .tmp companion its atomic write can leave behind."""
     for path in paths:
@@ -114,13 +179,20 @@ def _with_temp(paths):
 
 
 def removal_plan(target, keep_data):
-    """Paths to delete, plus whether the folder itself can go."""
+    """Paths to delete, plus whether the folder itself can go.
+
+    The uninstaller's own files are not among them (SELF_FILES): the batch
+    hands its removal to a detached cleanup after the pause, and the script
+    goes only once the whole pass succeeded.
+    """
     items = []
     for name in SERVICE_FILES:
+        if name in SELF_FILES:
+            continue
         items.append(os.path.join(target, name))
     with contextlib.suppress(OSError):
         for name in os.listdir(target):
-            if name.endswith(".py"):
+            if name.endswith(".py") and name not in SELF_FILES:
                 items.append(os.path.join(target, name))
     for name in SERVICE_DIRS:
         items.append(os.path.join(target, name))
@@ -143,9 +215,11 @@ def write_ps1(body):
 
 # -like reads "[x]" as a character class, so a literal bracket in a pattern
 # must be wrapped in brackets; a chained replace cannot do that because the
-# second pass would eat the first, hence the single character pass. Windows
-# paths cannot hold the other metacharacters (* and ?), so this is complete.
-_WILDCARD_ESCAPES = {"[": "[[]", "]": "[]]"}
+# second pass would eat the first, hence the single character pass. The
+# backtick is -like's escape character, so it is doubled here before the
+# string-level escape doubles it again. Windows paths cannot hold the other
+# metacharacters (* and ?), so this is complete.
+_WILDCARD_ESCAPES = {"[": "[[]", "]": "[]]", "`": "``"}
 
 
 def ps_escape(text):
@@ -170,11 +244,11 @@ def ps_like_literal(target):
     """The install path as it belongs inside the -like "*..." string.
 
     The wildcard metacharacters are escaped before the string-level ones
-    so the added brackets reach the pattern engine untouched; the
-    backslashes stay doubled, as the substitution has always done.
+    so the added brackets reach the pattern engine untouched. Backslashes
+    stay single: -like matches the literal path, and a doubled backslash
+    in the pattern matched no real TargetPath at all.
     """
-    escaped = ps_escape(ps_escape_wildcard(str(target)))
-    return escaped.replace("\\", "\\\\")
+    return ps_escape(ps_escape_wildcard(str(target)))
 
 
 def remove_shortcuts(target):
@@ -283,6 +357,9 @@ def main(argv=None):
                       help="remove models, config.json, logs, history and "
                            "statistics too")
     ap.add_argument("--yes", action="store_true", help="do not ask")
+    ap.add_argument("--from-batch", action="store_true",
+                    help="internal: started by uninstall.cmd, which removes "
+                         "itself after the pause")
     args = ap.parse_args(argv)
 
     if sys.platform != "win32":
@@ -300,20 +377,25 @@ def main(argv=None):
         say(f"[X] {target} does not look like a VibeForma install - "
             "nothing was removed.")
         return 1
+    pid = service_running(target)
+    if pid:
+        say(f"[X] The VibeForma service is running (pid {pid}) - exit it "
+            "from the tray and repeat; nothing was removed.")
+        return 1
     keep = not args.remove_data
     say(f"Uninstall VibeForma from {target}?")
     say("Models, config.json (settings and hotwords), logs, history and "
         "statistics will be kept." if keep
         else "Models, config.json (settings and hotwords), logs, history and "
              "statistics will be removed.")
-    if not args.yes:
+    if not args.yes and not args.keep_data:
         try:
             answer = input("Continue? [y/N]: ").strip().lower()
         except EOFError:
             answer = ""
         if answer not in ("y", "yes"):
             say("Cancelled - nothing was removed.")
-            return 0
+            return CANCELLED
     if running_inside_venv(target):
         say("[!] This uninstaller runs from the folder's .venv; Windows keeps "
             "its python.exe locked while it runs, so .venv stays. Delete the "
@@ -325,6 +407,15 @@ def main(argv=None):
     remove_uninstall_entry()
     say("Removing the installed files...")
     failed = delete_paths(removal_plan(target, keep), target)
+    if not failed:
+        # The pass is clean, so the uninstaller's own files can go: the
+        # script removes itself here; when a batch is still reading it,
+        # uninstall.cmd stays and the batch hands its removal to a detached
+        # cleanup after the pause.
+        own = [os.path.join(target, "uninstall.py")]
+        if not args.from_batch:
+            own.append(os.path.join(target, "uninstall.cmd"))
+        failed.extend(delete_paths(own, target))
     for path, error in failed:
         say(f"  [X] {path}: {error}")
     remaining = []
@@ -338,7 +429,8 @@ def main(argv=None):
     failed_names = {os.path.basename(path) for path, _error in failed}
     kept = sorted(name for name in remaining if keep and name in data_names)
     foreign = sorted(name for name in remaining
-                     if name not in data_names and name not in failed_names)
+                     if name not in data_names and name not in failed_names
+                     and name not in SELF_FILES)
     if kept:
         say("Kept your data: " + ", ".join(kept) + ".")
     if foreign:

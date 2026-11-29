@@ -1,4 +1,6 @@
 """Doctor: report shape, exit codes, read-only behaviour, no private data."""
+import sys
+
 import doctor
 
 
@@ -69,3 +71,46 @@ def test_main_writes_the_report_file(tmp_path):
     assert text.startswith("VibeForma doctor")
     assert "RESULT:" in text
     assert "privacy:" in text
+
+
+def test_frozen_build_writes_the_report_to_temp(monkeypatch, tmp_path):
+    """A windowed exe has no console: --doctor must leave the file behind (F81)."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(doctor.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    code = doctor.main()
+
+    assert code in (0, 1)
+    report = tmp_path / doctor.FROZEN_REPORT_NAME
+    assert report.name == "vibeforma-doctor.txt"
+    text = report.read_text(encoding="utf-8")
+    assert text.startswith("VibeForma doctor")
+    assert "RESULT:" in text
+
+
+def test_frozen_report_path_is_none_from_source(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert doctor.frozen_report_path() is None
+
+
+def test_explicit_report_path_wins_over_the_frozen_one(monkeypatch, tmp_path):
+    chosen = tmp_path / "chosen.txt"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(doctor.tempfile, "gettempdir", lambda: str(elsewhere))
+
+    assert doctor.main(str(chosen)) in (0, 1)
+
+    assert chosen.is_file()
+    assert not (elsewhere / doctor.FROZEN_REPORT_NAME).exists()
+
+
+def test_source_run_writes_no_report_file(monkeypatch, tmp_path):
+    """Run from source the report is printed only: %TEMP% stays untouched."""
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(doctor.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    assert doctor.main() in (0, 1)
+
+    assert list(tmp_path.iterdir()) == []

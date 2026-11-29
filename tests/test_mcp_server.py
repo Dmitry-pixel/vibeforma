@@ -408,3 +408,42 @@ def test_transcribe_offers_no_arguments_the_service_ignores(service):
     tools = {tool["name"]: tool for tool in response["result"]["tools"]}
     properties = tools["vibeforma_transcribe_file"]["inputSchema"]["properties"]
     assert not {"force", "out"} & set(properties)
+
+
+# -- card-354 audit regression: F48 ---------------------------------------
+
+
+def test_word_timestamps_coerces_like_the_http_api(service, monkeypatch):
+    # F48: bool("false") used to switch word timestamps on against the
+    # argument; the flag is now read like _json_bool in the HTTP API.
+    seen: list[object] = []
+
+    def fake_transcribe(svc, path, **kwargs):
+        seen.append(kwargs.get("word_timestamps", "missing"))
+        return {"ok": True}
+
+    monkeypatch.setattr(mcp_server, "tool_transcribe", fake_transcribe)
+    for value, expected in ((True, True), (False, False),
+                            ("true", True), ("1", True), ("yes", True),
+                            ("on", True), ("TRUE", True), (" false ", False),
+                            ("false", False), ("0", False), ("no", False),
+                            ("off", False)):
+        response = _server(service).handle({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "vibeforma_transcribe_file",
+                       "arguments": {"path": r"D:\audio\a.wav",
+                                     "word_timestamps": value}},
+        })
+        assert response is not None
+        assert response["result"]["isError"] is False
+        assert seen[-1] is expected, value
+
+    # an absent flag stays None: the engine default, not bool(None).
+    response = _server(service).handle({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {"name": "vibeforma_transcribe_file",
+                   "arguments": {"path": r"D:\audio\a.wav"}},
+    })
+    assert response is not None
+    assert response["result"]["isError"] is False
+    assert seen[-1] is None

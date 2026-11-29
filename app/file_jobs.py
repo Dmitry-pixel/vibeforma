@@ -380,9 +380,21 @@ class FileJobs:
         job exists.
         """
         if trusted:
-            resolved = os.path.realpath(str(source or ""))
+            # The tray dialog: file_roots does not apply, locality still
+            # does, exactly as resolve_folder and _batch_source hold it.
+            raw = str(source or "").strip().strip('"')
+            if not raw:
+                raise FilePathError("empty path")
+            if raw.startswith("\\\\") or raw.startswith("//"):
+                raise FilePathError("network and UNC paths are not allowed")
+            if raw.startswith("\\\\.\\") or raw.startswith("\\\\?\\"):
+                raise FilePathError("device paths are not allowed")
+            resolved = os.path.realpath(raw)
             if not os.path.isfile(resolved):
                 raise FilePathError(f"file not found: {resolved}")
+            if not _is_local(resolved):
+                raise FilePathError(
+                    "only local fixed or removable disks are allowed")
         else:
             resolved = resolve_source(source, list(self.cfg.get("file_roots") or []))
         limit_mb = int(self.cfg.get("file_max_mb") or 0)
@@ -575,6 +587,9 @@ class FileJobs:
             job.finished_at = now
         self._wake.set()
         self._emit(job)
+        # A queued job never reaches the worker, so the cancel path owns the
+        # upload copy here; a running one keeps it open until its own cleanup.
+        self._discard_temp(job)
         self.log.info("File job %s cancelled", job_id)
         return True
 
@@ -626,7 +641,8 @@ class FileJobs:
         if job.state != DONE:
             raise ValueError(f"job is {job.state}")
         meta = {"language": job.language or self.cfg.get("language") or "",
-                "model": job.model or self.cfg.get("model") or "",
+                "model": job.engine_model or job.model
+                or self.cfg.get("model") or "",
                 "duration": job.duration}
         return transcript.render(job.segments, fmt, meta)
 
@@ -653,6 +669,8 @@ class FileJobs:
         for job in list(self._jobs.values()):
             if job.state in (QUEUED, RUNNING, PAUSED):
                 job.state = CANCELLED
+                # Queue over, job terminal: the upload copy goes with it.
+                self._discard_temp(job)
         self._worker.join(timeout=2)
 
     # -- internals ------------------------------------------------------
@@ -672,6 +690,16 @@ class FileJobs:
         job.error = message
         job.finished_at = self.clock()
         return job
+
+    def _discard_temp(self, job: FileJob) -> None:
+        """Remove an upload's copy at every terminal outcome of its job.
+
+        A file the in-flight decode still holds open is left to the worker's
+        own cleanup in ``_run``; a file that is already gone is not an error.
+        """
+        if job.temporary and job.source:
+            with contextlib.suppress(OSError):
+                os.remove(job.source)
 
     def _batch_source(self, source: str, trusted: bool) -> str:
         """Check one scanned file; the caller records a refusal per file."""
@@ -823,11 +851,17 @@ class FileJobs:
     def _run(self, job: FileJob) -> None:
         with self._lock:
             if job.state in TERMINAL:
-                # Cancelled between _next_job and here: no decode, no write.
-                return
-            job.state = RUNNING
-            job.started_at = self.clock()
-            job.progress = 0.0
+                # Cancelled between _next_job and here: no decode, no write;
+                # this terminal outcome still owns the upload copy.
+                was_terminal = True
+            else:
+                was_terminal = False
+                job.state = RUNNING
+                job.started_at = self.clock()
+                job.progress = 0.0
+        if was_terminal:
+            self._discard_temp(job)
+            return
         self._emit(job)
         self.log.info("File job %s started: %s, formats=%s", job.id,
                       job.source, ",".join(job.formats) or "-")
@@ -875,20 +909,31 @@ class FileJobs:
             self.log.warning("File job %s failed: %s", job.id, e)
         finally:
             self._emit(job)
-            if job.temporary:
-                with contextlib.suppress(OSError):
-                    os.remove(job.source)
+            self._discard_temp(job)
             self._wake.set()
 
     def _pause_check(self, job: FileJob) -> bool:
-        """Between segments: hold while a dictation runs or the job is paused."""
+        """Between segments: hold while a dictation runs or the job is paused.
+
+        The transition shares ``self._lock`` with ``cancel`` and a cancelled
+        job is never moved out of CANCELLED: holding returns True, and the
+        engine's stop check ends the job instead of resuming it.
+        """
         blocked = self._dictation.is_set() or job.paused
-        if blocked and job.state != PAUSED:
-            job.state = PAUSED
+        moved = ""
+        with self._lock:
+            if job.state == CANCELLED:
+                return True
+            if blocked and job.state != PAUSED:
+                job.state = PAUSED
+                moved = "paused"
+            elif not blocked and job.state == PAUSED:
+                job.state = RUNNING
+                moved = "resumed"
+        if moved == "paused":
             self.log.info("File job %s paused for a dictation", job.id)
             self._emit(job)
-        elif not blocked and job.state == PAUSED:
-            job.state = RUNNING
+        elif moved == "resumed":
             self.log.info("File job %s resumed", job.id)
             self._emit(job)
         return blocked
@@ -903,8 +948,14 @@ class FileJobs:
         return _apply
 
     def _write_outputs(self, job: FileJob) -> None:
+        if job.temporary and not job.out:
+            # An upload's copy lives in the log folder; its text is served
+            # by /jobs/<id>/result from the segments in memory, so nothing
+            # that reads as dictation is written to stay beside the source.
+            return
         meta = {"language": job.language or self.cfg.get("language") or "",
-                "model": job.model or self.cfg.get("model") or "",
+                "model": job.engine_model or job.model
+                or self.cfg.get("model") or "",
                 "duration": job.duration}
         # One atomic phase: a cancel either gets in before it starts (no file
         # is created) or waits for it to end (the full set is written).

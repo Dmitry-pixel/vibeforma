@@ -391,6 +391,35 @@ def looks_like_install(target):
     return False
 
 
+# What ``app/uninstall.py --keep-data`` leaves in the folder: the user's data
+# (uninstall.py DATA_FILES/DATA_DIRS, each written atomically so its .tmp
+# companion can stay) plus the uninstaller's own two files while the batch's
+# detached cleanup is still pending. Tests assert this set against
+# uninstall.py so the promise and the installer cannot drift apart (F76).
+KEEP_DATA_FILES = ("config.json", "history.jsonl", "stats.json",
+                   "corrections.json")
+KEEP_DATA_DIRS = ("models", "logs", "history_audio")
+KEEP_DATA_LEFTOVERS = ("uninstall.cmd", "uninstall.py")
+
+
+def _is_keep_data_residue(target, entries):
+    """True when only keep-data residue stands in the folder.
+
+    A keep-data uninstall removes the marker, run.cmd and every .py, so the
+    folder no longer looks like an install; it is not foreign either, and
+    reinstalling into it reuses the data (the uninstaller's promise). A name
+    that the product keeps as a folder must be a folder.
+    """
+    allowed = set(KEEP_DATA_FILES) | set(KEEP_DATA_DIRS) | set(KEEP_DATA_LEFTOVERS)
+    allowed |= {name + ".tmp" for name in KEEP_DATA_FILES}
+    if not entries or not set(entries) <= allowed:
+        return False
+    for name in entries:
+        if name in KEEP_DATA_DIRS and not os.path.isdir(os.path.join(target, name)):
+            return False
+    return True
+
+
 def target_state(target):
     """'fresh' for a missing or empty folder, 'existing' for our install."""
     if not os.path.exists(target):
@@ -412,6 +441,8 @@ def target_state(target):
         return "existing"
     if looks_like_install(target):
         return "existing"
+    if _is_keep_data_residue(target, entries):
+        return "fresh"
     raise InstallError(
         "the target folder is not empty and does not look like a VibeForma "
         "install; choose an empty folder or the existing install folder")

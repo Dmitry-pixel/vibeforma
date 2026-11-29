@@ -278,12 +278,26 @@ def tool_capabilities(service: Service) -> dict[str, Any]:
     return api_json(service, "GET", "/capabilities")
 
 
+def _json_bool(value: Any) -> bool | None:
+    """A JSON flag: a bool stays as it is, a string is read like a form one.
+
+    Mirrors the HTTP API's coercion: true/1/yes/on are true, "false"/"0"/"no"
+    are false, an absent value stays None so the configured default applies;
+    bool("false") used to turn the flag on against the argument.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def tool_transcribe(service: Service, path: str, language: str = "",
                     fmt: str = "txt",
                     timeout_s: float = DEFAULT_TIMEOUT_S,
                     poll_s: float = POLL_INTERVAL_S,
                     prompt: str = "",
-                    word_timestamps: bool = False,
+                    word_timestamps: bool | None = False,
                     clip_timestamps: str = "") -> dict[str, Any]:
     """Queue a file, wait for the job and return its rendered text.
 
@@ -406,7 +420,7 @@ class McpServer:
                     fmt=str(args.get("format") or "txt"),
                     timeout_s=float(args.get("timeout_s") or DEFAULT_TIMEOUT_S),
                     prompt=str(args.get("prompt") or ""),
-                    word_timestamps=bool(args.get("word_timestamps")),
+                    word_timestamps=_json_bool(args.get("word_timestamps")),
                     clip_timestamps=str(args.get("clip_timestamps") or ""),
                 )
             elif name == "vibeforma_job_status":
