@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 from config import MODELS_DIR
 from engine_catalog import GIGAAM_LANGUAGES
+from numpy.typing import NDArray
 from transcript import Segment
 
 SAMPLE_RATE = 16000
@@ -144,7 +145,7 @@ class GigaAMEngine:
             self.log.info("GigaAM %s loaded in %.1f s (device=%s)",
                           model_id, time.time() - t0, device)
 
-    def _write_wav(self, path: str, audio: np.ndarray) -> None:
+    def _write_wav(self, path: str, audio: NDArray[np.float32]) -> None:
         """One take as the 16 kHz mono 16-bit WAV the package's reader wants."""
         pcm = (np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0)
                * 32767.0).astype(np.int16)
@@ -162,7 +163,7 @@ class GigaAMEngine:
             return result
         return str(getattr(result, "text", "") or "")
 
-    def _decode(self, audio: np.ndarray) -> str:
+    def _decode(self, audio: NDArray[np.float32]) -> str:
         """The take through the model, window by window, texts joined.
 
         Each window is a fresh temporary WAV (the package API takes a path
@@ -215,7 +216,7 @@ class GigaAMEngine:
             self._lock.release()
         return not acquired
 
-    def transcribe(self, audio: np.ndarray, verbose: bool = True, *,
+    def transcribe(self, audio: NDArray[np.float32], verbose: bool = True, *,
                    partial: bool = False) -> str:
         """Transcribe 16 kHz float32 mono audio; returns stripped text.
 
@@ -261,7 +262,7 @@ class GigaAMEngine:
                     audio.shape[0] / float(SAMPLE_RATE), time.time() - t0)
             return text.strip()
 
-    def retranscribe(self, audio: np.ndarray) -> str:
+    def retranscribe(self, audio: NDArray[np.float32]) -> str:
         """Read one take again; for GigaAM this is the same single decode.
 
         The wider pass (beam 10) the Whisper draft retry runs has no GigaAM
