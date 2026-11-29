@@ -1,3 +1,75 @@
+## 0.5.14 — 2026-11-29
+
+### Added
+- **The engine and its model are one block in the settings window.** The
+  Model tab builds a Whisper block and a GigaAM block once and grids only the
+  block of the selected engine, so a switch regrids the tab instead of
+  rebuilding the window and an open tab follows it. Each model row carries
+  the state of its weights under the name — on disk for the ones the machine
+  already has, will be downloaded for the others. The header prints the
+  acceleration label built from the device and `compute_type` (`CPU float16`
+  on a machine without CUDA, with torch imported under a suppressed error)
+  instead of the bare device name. The service publishes the outcome of a
+  model switch, so a failed one returns the row to the saved model and names
+  the reason — a download failure with its own notice, a failed load with
+  another — and the saved model stays the one that was working.
+- **The microphone row moved to the Recording tab.** The device list, the
+  system default and a device that is gone kept as it was saved now sit on
+  the recording tab right after the audio source; the System tab no longer
+  builds the row. Saving and Reset are unchanged.
+- **The panel shows an update while it installs.** While the state is
+  `updating`, the Update button is disabled with an arrow cursor and the text
+  "Updating… mm:ss" counted from a monotonic mark taken when the install
+  starts and cleared before the state returns to idle; the text is rewritten
+  only when the second changes, and a second click does nothing until the
+  install ends. The state line uses a clocked `states.updating_time` where a
+  translation exists and the plain `states.updating` (as the tray) where it
+  does not. The bootstrap receives the configured model through
+  `VIBEFORMA_UPDATE_MODEL`, so an update over the archive asks no model
+  question, and a model outside the catalog is passed nowhere, because
+  `install.py` refuses a foreign name with exit 1.
+
+### Fixed
+- **A missing model downloads without a console.** A service started under
+  `pythonw` has no `sys.stdout`/`sys.stderr`, and the Hugging Face and tqdm
+  progress bars wrote to them and broke the download. The new
+  `app/vibeforma/streams.py` sets `HF_HUB_DISABLE_PROGRESS_BARS` on import,
+  disables the hub's bars when the package is there, and points a missing
+  stream at devnull for the length of the download, restoring the stream and
+  closing what it opened afterwards. The Whisper snapshot goes into a
+  `.download-*` folder inside `models/` and lands as `models/<name>` through
+  `os.replace` only after the folder check passes; a failure removes the temp
+  folder, never creates the model folder, and `ModelDownloadError` names the
+  model. A local folder that is unusable (no `model.bin`, partial weights) is
+  logged and downloaded again instead of being loaded. The GigaAM weights
+  take the same road: the first `download_root` is a temp folder beside
+  `models\gigaam`, and a failed load drops the temp folder and the partial
+  `<model>.ckpt`.
+- **An install interrupted last time is named at the next start.** After the
+  tray is attached, the marker `.vibeforma-install.json` is read: a marker
+  with `complete: false` and the same version (a leading `v` accepted) writes
+  one warning to `service.log` and one tray notification, and that is the
+  only notice of it; a completed marker or another version gives none.
+- **An install from the sources no longer carries the live service into the
+  target.** The copy step took the whole `app/` folder, so a target installed
+  from a running source checkout received the source's own `config.json`,
+  `history.jsonl`, `stats.json`, `corrections.json`, `logs/`, `models/` and
+  `history_audio/`. It now takes the product files only — the top-level
+  modules, the product command and requirements files, and the product
+  folders — and leaves the source's runtime where it is; `config.json`
+  belongs to the target and is written by the config step, `test_ru.wav` by
+  its own copy step.
+- **A failed reinstall over a kept-data folder no longer loses models and
+  logs.** A reinstall over the folder left by `uninstall --keep-data`
+  failed at a step and took `models/`, `logs/` and `config.json` with it,
+  although that command promises they stay. The rollback now takes a
+  snapshot of the folder before the first write and removes only what this
+  pass added, so models, logs, `config.json`, `history.jsonl`,
+  `stats.json`, `corrections.json` and `history_audio/` stay where they
+  were. A folder created from scratch is still removed whole, and a model
+  or a log the failed pass itself wrote into a standing `models/` or
+  `logs/` goes with the pass.
+
 ## 0.5.13 — 2026-11-29
 
 ### Added

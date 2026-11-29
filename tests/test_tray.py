@@ -367,7 +367,7 @@ def test_plain_actions_are_still_not_submenus(menu):
 def test_failed_model_switch_returns_to_idle_not_error(monkeypatch):
     """The service must stay idle when a tray switch fails.
 
-    reload_model keeps the previous model serving and leaves the config
+    The failed switch keeps the previous model serving and leaves the config
     name as it was, so the worker returns to idle like the settings and
     engine paths do; an error state would mute the hotkey ("Model is not
     ready yet") for a model that still works.
@@ -385,7 +385,11 @@ def test_failed_model_switch_returns_to_idle_not_error(monkeypatch):
     ops.cfg = {"model": "small", "locale": "en"}
     ops.log = logging.getLogger("test_tray")
     ops.tray = types.SimpleNamespace(notify=notified.append)
-    ops.asr = types.SimpleNamespace(reload_model=lambda name: False)
+
+    def failed_switch(name):
+        raise RuntimeError("weights are broken")
+
+    ops.asr = types.SimpleNamespace(switch_model=failed_switch)
     ops.state = settings_ops.STATE_IDLE
     ops._set_state = states.append
     ops.tr = lambda key, **kw: key
@@ -416,11 +420,10 @@ def test_successful_model_switch_reports_the_new_model(monkeypatch):
     ops.log = logging.getLogger("test_tray")
     ops.tray = types.SimpleNamespace(notify=notified.append)
 
-    def reload(name):
+    def switch(name):
         ops.cfg["model"] = name
-        return True
 
-    ops.asr = types.SimpleNamespace(reload_model=reload)
+    ops.asr = types.SimpleNamespace(switch_model=switch)
     ops.state = settings_ops.STATE_IDLE
     ops._set_state = states.append
     ops.tr = lambda key, **kw: key

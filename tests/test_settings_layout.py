@@ -128,7 +128,13 @@ def tk_root():
     try:
         root = tk.Tk()
     except tk.TclError:
-        pytest.skip("no display for a live Tk widget test")
+        # A fresh Tk() right after another module destroyed its root can hit
+        # the Tcl interpreter re-init ("invalid command name tcl_findLibrary");
+        # one retry clears it, so these rows are checked, not skipped.
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            pytest.skip("no display for a live Tk widget test")
     root.withdraw()
     yield root
     root.destroy()
@@ -160,7 +166,8 @@ def _dictionary_host(root, cfg):
     return Host()
 
 
-def _system_host(root, cfg, devices):
+def _record_host(root, cfg, devices):
+    """The record tab alone: the input device moved there (card-407)."""
     import types
     i18n, settings_window = _lazy_modules()
     tk = pytest.importorskip("tkinter")
@@ -175,12 +182,11 @@ def _system_host(root, cfg, devices):
             self._search_index = []
             self._frame_key = {}
             self.svc = types.SimpleNamespace(
-                input_device_names=lambda: list(devices),
-                open_onboarding=lambda: None)
+                input_device_names=lambda: list(devices))
             frame = tk.Frame(root)
-            self._frame_key[frame] = "system"
+            self._frame_key[frame] = "record"
             frame.pack()
-            self._build_system_tab(frame)
+            self._build_record_tab(frame)
 
     return Host()
 
@@ -278,7 +284,7 @@ def test_pair_from_history_cancelling_changes_nothing(dictionary_tab,
 
 # -- F66: a saved device that is absent is kept, not erased ------------------
 def _saved_device(root, input_device, devices):
-    host = _system_host(root, {"locale": "en",
+    host = _record_host(root, {"locale": "en",
                                "input_device": input_device}, devices)
     try:
         # The exact expression _save uses to resolve the dropdown value.

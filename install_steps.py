@@ -13,11 +13,11 @@ from install_core import (
     INSTALL_MARKER,
     LNKS,
     MODEL_GB,
-    OWN_DIRS,
     PROBE_SNIPPET,
     PRODUCT_DIRS,
     PRODUCT_FILES,
     REPO_DIR,
+    SOURCE_SKIP_FILES,
     InstallError,
     app_version,
     run_logged,
@@ -163,24 +163,94 @@ def rollback_existing(target, backup, device, log, *,
     return False
 
 
-def cleanup_fresh(target, created):
-    """Remove a failed first install: the folder or everything it put there."""
+def target_snapshot(target):
+    """Paths that stand in a target before a run, relative and normcased.
+
+    cleanup_fresh compares this snapshot with the folder after a failed run:
+    a path absent from it was written by this pass and goes back out, a path
+    present in it belongs to the user and stays.
+    """
+    paths = set()
+    for root, dirs, files in os.walk(target):
+        for name in dirs + files:
+            path = os.path.join(root, name)
+            paths.add(os.path.normcase(os.path.relpath(path, target)))
+    return paths
+
+
+def cleanup_fresh(target, created, before):
+    """Undo a failed install: the whole folder, or only this run's additions.
+
+    created: the folder did not exist before the run, so it goes whole.
+    before: target_snapshot(target) taken before the first write. In an
+    existing folder only the paths absent from it are removed, so a failed
+    reinstall over a keep-data residue gives the folder back as the
+    uninstaller promised (config.json, history.jsonl, stats.json,
+    corrections.json, models, logs, history_audio). A model or a log this
+    run wrote into an already standing models/ or logs/ was made by the
+    product in this pass, not by the user, and goes with the pass.
+    """
     if created:
         shutil.rmtree(target, ignore_errors=True)
         return
-    for name in product_entries(target) + list(OWN_DIRS) + [INSTALL_MARKER]:
-        path = os.path.join(target, name)
-        with contextlib.suppress(OSError):
-            if os.path.isdir(path):
-                shutil.rmtree(path, ignore_errors=True)
-            elif os.path.exists(path):
-                os.remove(path)
+    known = before or set()
+    for root, dirs, files in os.walk(target, topdown=False):
+        for name in files + dirs:
+            path = os.path.join(root, name)
+            if os.path.normcase(os.path.relpath(path, target)) in known:
+                continue
+            with contextlib.suppress(OSError):
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.remove(path)
+
+
+def fresh_cleanup(target, created, state):
+    """Return the removal of a failed fresh pass, the log handle included.
+
+    The snapshot has to stand before the first write (marker, copy), so it is
+    taken here, while the folder still holds only what stood there before this
+    run. A created folder goes whole; an existing install rolls back over its
+    backup and is given no snapshot. The returned callable closes the log
+    first: a live handle keeps logs/install.log locked on Windows and
+    rmtree(ignore_errors=True) leaves the folder behind.
+    """
+    before = None if created or state == "existing" else target_snapshot(target)
+
+    def remove(log):
+        log.close()
+        cleanup_fresh(target, created, before)
+        log.start()
+
+    return remove
 
 
 def copy_app(target):
-    shutil.copytree(
-        APP_DIR, target, dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "stats.json"))
+    """Copy the product files of app/, never the source's live runtime.
+
+    A service run from the sources keeps its state next to the code
+    (app/config.py puts DATA_DIR there): config.json, stats.json,
+    history.jsonl, corrections.json, the locks and status files, logs/,
+    models/ and history_audio/. A copytree handed all of that to the target,
+    so the copy takes PRODUCT_FILES, the top-level modules and PRODUCT_DIRS
+    and leaves the rest of the source where it is. config.json and
+    test_ru.wav are not the source's: the config step writes the first, the
+    separate copy_test_wav step brings the second.
+    """
+    os.makedirs(target, exist_ok=True)
+    with os.scandir(APP_DIR) as entries:
+        for entry in entries:
+            destination = os.path.join(target, entry.name)
+            if entry.is_dir():
+                if entry.name in PRODUCT_DIRS:
+                    shutil.copytree(
+                        entry.path, destination, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            elif entry.name.endswith(".py") or (
+                    entry.name in PRODUCT_FILES
+                    and entry.name not in SOURCE_SKIP_FILES):
+                shutil.copy2(entry.path, destination)
 
 
 def copy_test_wav(target):

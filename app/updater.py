@@ -25,6 +25,7 @@ BOOTSTRAP_URL = ("https://raw.githubusercontent.com/FormaMindPro/"
 UPDATE_TARGET_ENV = "VIBEFORMA_UPDATE_TARGET"
 UPDATE_ZIP_ENV = "VIBEFORMA_UPDATE_ZIP"
 UPDATE_SUMS_ENV = "VIBEFORMA_UPDATE_SUMS"
+UPDATE_MODEL_ENV = "VIBEFORMA_UPDATE_MODEL"
 SUMS_NAME = "SHA256SUMS"
 INSTALL_MARKER = ".vibeforma-install.json"
 _UA = {"User-Agent": "VibeForma-updater"}
@@ -46,12 +47,14 @@ def is_newer(latest, current):
 
 def github_install_command(target_env=UPDATE_TARGET_ENV,
                            zip_env=UPDATE_ZIP_ENV,
-                           sums_env=UPDATE_SUMS_ENV):
+                           sums_env=UPDATE_SUMS_ENV, model=""):
     """PowerShell command running the README bootstrap for an existing install.
 
     The target folder and the verified local zip/sums travel through the
     environment, so a path with spaces or quotes never becomes part of the
-    command line.
+    command line. The model is optional and comes last: with it named, the
+    installer takes the choice instead of opening its setup dialog
+    (card-406).
     """
     script = ("$s = irm '" + BOOTSTRAP_URL + "'; "
               "& ([scriptblock]::Create($s)) "
@@ -59,6 +62,8 @@ def github_install_command(target_env=UPDATE_TARGET_ENV,
               + " -ZipPath $env:" + zip_env
               + " -SumsPath $env:" + sums_env
               + " -NoRun")
+    if model:
+        script += " -Model $env:" + UPDATE_MODEL_ENV
     return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-Command", script]
 

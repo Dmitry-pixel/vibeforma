@@ -115,6 +115,58 @@ def test_failure_cleans_an_existing_empty_folder(monkeypatch, tmp_path):
 
 
 @pytest.mark.windows
+def test_failure_in_a_created_target_removes_the_folder_whole(
+        monkeypatch, tmp_path):
+    """A first install that fails leaves no folder behind, as before."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    install_argv(monkeypatch, target, log)
+    fake = FakeRun(failures=[("-m pip install", 1, "boom")])
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 1
+
+    assert not target.exists()
+
+
+@pytest.mark.windows
+def test_failure_in_a_keep_data_residue_folder_keeps_the_user_data(
+        monkeypatch, tmp_path):
+    """A failed reinstall gives back the folder uninstall --keep-data left."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    (target / "history_audio").mkdir(parents=True)
+    (target / "models" / "small").mkdir(parents=True)
+    (target / "logs").mkdir()
+    (target / "config.json").write_text(
+        '{"model": "large-v3"}', encoding="utf-8")
+    (target / "history.jsonl").write_text('{"ts": 1}\n', encoding="utf-8")
+    (target / "history_audio" / "x.wav").write_bytes(b"RIFF")
+    (target / "models" / "small" / "model.bin").write_bytes(b"weights")
+    (target / "logs" / "install.log").write_text("old run\n", encoding="utf-8")
+    install_argv(monkeypatch, target, log)
+    fake = FakeRun(failures=[("-m pip install", 1, "boom")])
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 1
+
+    # the failed pass is rolled back: its code, venv and marker are gone
+    assert not (target / "main.py").exists()
+    assert not (target / ".venv").exists()
+    assert not (target / install.INSTALL_MARKER).exists()
+    assert target_state(target) == "fresh"
+    # the user's data the uninstaller promised is still there
+    assert (target / "config.json").read_text(encoding="utf-8") == (
+        '{"model": "large-v3"}')
+    assert (target / "history.jsonl").read_text(encoding="utf-8") == (
+        '{"ts": 1}\n')
+    assert (target / "history_audio" / "x.wav").read_bytes() == b"RIFF"
+    assert (target / "models" / "small" / "model.bin").read_bytes() == (
+        b"weights")
+    assert (target / "logs" / "install.log").read_text(encoding="utf-8") == (
+        "old run\n")
+    assert "partial installation removed" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.windows
 def test_default_target_does_not_trip_over_its_own_log(monkeypatch, tmp_path):
     local = tmp_path / "local"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
@@ -360,6 +412,65 @@ def test_reinstall_into_a_keep_data_residue_folder_reuses_the_data(
     assert (target / "main.py").is_file()
     assert (target / "history.jsonl").read_text(encoding="utf-8") == '{"ts": 1}\n'
     assert (target / "models" / "payload.bin").read_bytes() == b"model"
+
+
+@pytest.mark.windows
+def test_a_failed_reinstall_into_a_residue_folder_still_allows_a_rerun(
+        monkeypatch, tmp_path):
+    """The cleanup must leave the residue acceptable to target_state again."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    (target / "models" / "small").mkdir(parents=True)
+    (target / "logs").mkdir()
+    (target / "config.json").write_text(
+        '{"model": "large-v3"}', encoding="utf-8")
+    (target / "history.jsonl").write_text('{"ts": 1}\n', encoding="utf-8")
+    (target / "models" / "small" / "model.bin").write_bytes(b"weights")
+    install_argv(monkeypatch, target, log)
+    first = FakeRun(failures=[("-m pip install", 1, "boom")])
+    monkeypatch.setattr(install.subprocess, "run", first)
+
+    assert install.main() == 1
+    assert target_state(target) == "fresh"
+
+    second = FakeRun()
+    monkeypatch.setattr(install.subprocess, "run", second)
+    assert install.main() == 0
+
+    assert (target / "main.py").is_file()
+    assert (target / "history.jsonl").read_text(encoding="utf-8") == '{"ts": 1}\n'
+    assert (target / "models" / "small" / "model.bin").read_bytes() == (
+        b"weights")
+
+
+@pytest.mark.windows
+def test_a_model_the_failed_pass_downloaded_leaves_the_existing_models(
+        monkeypatch, tmp_path):
+    """models/ a user already had stays; what this pass put there goes."""
+    target, log = tmp_path / "vf", tmp_path / "install.log"
+    (target / "models").mkdir(parents=True)
+    (target / "models" / "keep.bin").write_bytes(b"mine")
+    (target / "config.json").write_text(
+        '{"model": "large-v3"}', encoding="utf-8")
+    install_argv(monkeypatch, target, log)
+    fetched = []
+
+    def on_call(args, line):
+        if "local_dir=dest" in line:
+            dest = Path(args[-1])
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "model.bin").write_bytes(b"downloaded")
+            fetched.append(dest)
+
+    fake = FakeRun(failures=[("powershell", 1, "no shell")],
+                   on_call=on_call)
+    monkeypatch.setattr(install.subprocess, "run", fake)
+
+    assert install.main() == 1
+
+    assert fetched
+    assert (target / "models" / "keep.bin").read_bytes() == b"mine"
+    assert not (target / "models" / "small").exists()
+    assert not (target / "main.py").exists()
 
 
 @pytest.mark.windows

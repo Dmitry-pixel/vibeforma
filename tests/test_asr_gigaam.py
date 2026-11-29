@@ -107,7 +107,10 @@ def test_load_uses_cpu_and_disables_fp16(monkeypatch, tmp_path):
     assert model_id == "v4_rnnt"
     assert kwargs["device"] == "cpu"
     assert kwargs["fp16_encoder"] is False
-    assert kwargs["download_root"] == os.path.join(str(tmp_path), "gigaam")
+    # A first download goes into a staging folder beside the model folder and
+    # moves into ``gigaam`` once the load returned (card-408).
+    assert os.path.dirname(kwargs["download_root"]) == str(tmp_path)
+    assert os.path.basename(kwargs["download_root"]).startswith("gigaam-")
     assert eng.model is created[0]
 
 

@@ -699,7 +699,8 @@ def test_a_model_only_in_the_hf_cache_gets_a_copy_and_keeps_the_cache(
 
 def test_the_settings_tab_carries_the_update_controls():
     text = SOURCE.read_text(encoding="utf-8")
-    tab = _method(text, "_build_model_tab")
+    # Card-407 moved the Whisper updates into the engine's own model block.
+    tab = _method(text, "_build_whisper_model_block")
     block = _method(text, "_build_model_update_block")
     assert "_build_model_update_block" in tab
     for name in ("model.update_g", "model.update_now", "model.update_later",

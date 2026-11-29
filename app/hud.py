@@ -355,6 +355,30 @@ def timer_view(st, now=None) -> dict:
             "limited": True, "remaining": remaining, "limit": limit}
 
 
+def update_view(st, now=None) -> dict:
+    """The running install's clock; no Tk, no locale, no clock unless given.
+
+    The one sign of an install is the published service state: the update
+    worker sets ``updating`` before the bootstrap starts and clears it when
+    the worker returns, so the panel and the status label read the same
+    fact as the hotkey guard. ``update_started`` is the worker's monotonic
+    stamp; a missing or zero stamp has no time to show, so the text stays
+    empty instead of claiming a second that never passed (card-406).
+    """
+    hidden = {"visible": False, "text": "", "disabled": False}
+    if st.get("state") != "updating":
+        return hidden
+    now = time.monotonic() if now is None else float(now)
+    try:
+        started = float(st.get("update_started") or 0.0)
+    except (TypeError, ValueError):
+        started = 0.0
+    text = ""
+    if started > 0.0:
+        text = format_clock(max(0.0, now - started))
+    return {"visible": True, "text": text, "disabled": True}
+
+
 def vad_indicator(st, threshold=VAD_SPEECH_P) -> dict:
     """The speech dot's form from the live state; no Tk, no audio device.
 
@@ -662,19 +686,53 @@ class Hud:
             if not self.root.winfo_viewable():
                 self.root.deiconify()
 
-    def _state_label(self, key):
+    def _state_label(self, key, clock=""):
+        """The status word; an install adds its own elapsed clock.
+
+        ``states.updating`` stays the tray's word -- the tray calls it with
+        no clock -- so the timed form is a key of its own, and a missing
+        translation falls back to the shared word (card-406).
+        """
+        if key == "updating" and clock:
+            timed = self.svc.tr("states.updating_time", t=clock)
+            if timed != "states.updating_time":
+                return timed
         label = self.svc.tr(f"states.{key}", hotkey=self.cfg.get("hotkey", ""))
         return key if label == f"states.{key}" else label
 
     def _on_update(self):
         """Install the pending release through the same bootstrap as README."""
+        if update_view(self.state)["visible"]:
+            return      # the install is under way; the click starts nothing
         try:
             self.svc.apply_pending_update()
         except Exception as e:  # noqa: BLE001 - the HUD thread must survive any Tk failure
             self.log.warning("HUD update button: %s", e)
 
-    def _sync_update_button(self):
+    def _sync_update_button(self, install):
+        """The header button: offered while a release pends, dimmed while it installs.
+
+        A running install owns the button: it stays in place, reads
+        "Updating... mm:ss" and takes no cursor, so the click dies at the
+        widget instead of starting a second bootstrap -- and ``_on_update``
+        refuses it as well (card-406).
+        """
         rel = self.svc.pending_update
+        if install["visible"]:
+            text = self.svc.tr("hud.updating", t=install["text"]).strip()
+            state = "disabled" if install["disabled"] else "normal"
+            if str(self.upd.cget("state")) != state:
+                self.upd.configure(state=state,
+                                   cursor="arrow" if state == "disabled"
+                                   else "hand2")
+            if str(self.upd.cget("text")) != text:
+                self.upd.configure(text=text)
+            if not self.upd.winfo_ismapped():
+                self.upd.pack(side="right", padx=(0, self._px(6)),
+                              before=self.lbl)
+            return
+        if str(self.upd.cget("state")) != "normal":
+            self.upd.configure(state="normal", cursor="hand2")
         if rel:
             text = self.svc.tr("hud.update_to")
             if str(self.upd.cget("text")) != text:
@@ -1299,8 +1357,10 @@ class Hud:
             timer = self._sync_timer(st)
             key = st.get("state", "idle")
             color = STATE_COLORS.get(key, "#2E86DE")
-            self.lbl.configure(text=self._state_label(key), fg=color)
-            self._sync_update_button()
+            install = update_view(st)
+            self.lbl.configure(text=self._state_label(key, install["text"]),
+                               fg=color)
+            self._sync_update_button(install)
             self._sync_mic(key)
             if key == "processing":
                 if self._prog is None or self._prog_closing:

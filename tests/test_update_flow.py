@@ -11,6 +11,7 @@ import config
 import main
 import pytest
 import updater
+from vibeforma import update_ops
 
 RELEASE = {
     "tag": "v9.9.9",
@@ -457,3 +458,61 @@ def test_locales_name_installed_but_not_restarted_in_both_languages():
         assert "manual" in en[key].lower()
         assert not_restarted in ru[key]
         assert by_hand in ru[key]
+
+
+def _bootstrap_call(svc, monkeypatch):
+    """One bootstrap round with a fake Popen; returns the Popen call."""
+    seen = {}
+    done = threading.Event()
+
+    class _Proc:
+        pid = 4242
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "installed", ""
+
+    def fake_popen(cmd, **kw):
+        seen["cmd"] = cmd
+        seen["env"] = dict(kw.get("env") or {})
+        return _Proc()
+
+    monkeypatch.setattr(update_ops.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(svc, "_prepare_update",
+                        lambda rel: ("C:/fake/VibeForma-9.9.9.zip",
+                                     "C:/fake/SHA256SUMS"))
+    monkeypatch.setattr(svc, "_source_checkout", lambda: False)
+    monkeypatch.setattr(svc, "_restart_after_update",
+                        lambda tag: done.set())
+    svc.state = main.STATE_IDLE
+    svc.pending_update = dict(RELEASE)
+
+    assert svc._install_via_bootstrap() is True
+    assert done.wait(8.0)
+    return seen
+
+
+def test_the_configured_model_travels_to_the_bootstrap(monkeypatch):
+    """card-406: with a catalog model named, the installer takes it and
+    opens no setup dialog."""
+    svc = service("notify")
+    svc.cfg["model"] = "large-v3-turbo"
+
+    seen = _bootstrap_call(svc, monkeypatch)
+
+    assert seen["env"][updater.UPDATE_MODEL_ENV] == "large-v3-turbo"
+    assert "-Model $env:" + updater.UPDATE_MODEL_ENV in seen["cmd"][-1]
+    assert svc.live["update_started"] == 0.0
+    assert svc._update_busy is False
+
+
+def test_a_custom_model_never_travels_to_the_bootstrap(monkeypatch):
+    """install.py exits 1 on a model outside its catalog, so a local or
+    custom model is left out: the installer keeps config.json's choice."""
+    svc = service("notify")
+    svc.cfg["model"] = "D:/models/ct2"
+
+    seen = _bootstrap_call(svc, monkeypatch)
+
+    assert updater.UPDATE_MODEL_ENV not in seen["env"]
+    assert "-Model" not in seen["cmd"][-1]

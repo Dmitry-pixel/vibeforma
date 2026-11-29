@@ -23,6 +23,7 @@ import contextlib
 import gc
 import logging
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -34,6 +35,7 @@ from config import MODELS_DIR
 from engine_catalog import GIGAAM_LANGUAGES
 from numpy.typing import NDArray
 from transcript import Segment
+from vibeforma import streams
 
 SAMPLE_RATE = 16000
 # The package refuses a take longer than this window; a longer one is cut
@@ -42,10 +44,75 @@ SAMPLE_RATE = 16000
 MAX_WINDOW_SAMPLES = 30 * SAMPLE_RATE
 MODELS = ("v4_rnnt", "v4_ctc")
 DEFAULT_MODEL = "v4_rnnt"
+# The package's short checkpoint names (its ``_download_model`` table); the
+# checkpoint file is what tells a downloaded model from a partial one.
+SHORT_NAMES = {"ctc": "v4_ctc", "rnnt": "v4_rnnt",
+               "e2e_ctc": "v4_ctc", "e2e_rnnt": "v4_rnnt"}
 # v4_rnnt answers with two heads: "e2e" carries punctuation, capitalization
 # and digits, "raw" is unpunctuated with numbers spelled out. Dictation takes
 # the e2e head.
 HEAD = "e2e"
+
+
+def checkpoint_path(root: str, model_id: str) -> str:
+    """The checkpoint file the package caches for ``model_id`` under root."""
+    return os.path.join(root, SHORT_NAMES.get(model_id, model_id) + ".ckpt")
+
+
+def _weights_ready(root: str, model_id: str) -> bool:
+    """Whether root already holds usable weights for this checkpoint."""
+    try:
+        return os.path.getsize(checkpoint_path(root, model_id)) > 0
+    except OSError:
+        return False
+
+
+def root() -> str:
+    """Where the GigaAM weights live, under the shared models folder."""
+    return os.path.join(MODELS_DIR, "gigaam")
+
+
+def weights_ready(model_id: str) -> bool:
+    """Whether the shared folder already holds this checkpoint's weights.
+
+    The settings window asks this for the state row: a checkpoint on disk is
+    loaded, anything else is downloaded on the engine's first use (card-407).
+    """
+    return _weights_ready(root(), str(model_id))
+
+
+def _keep_weights(staging: str, root: str, log: logging.Logger) -> None:
+    """Move the downloaded checkpoint files from the staging folder home."""
+    os.makedirs(root, exist_ok=True)
+    moved = 0
+    for name in os.listdir(staging):
+        source = os.path.join(staging, name)
+        if not os.path.isfile(source):
+            continue
+        target = os.path.join(root, name)
+        with contextlib.suppress(OSError):
+            os.remove(target)
+        os.replace(source, target)
+        moved += 1
+    if not moved:
+        log.warning("GigaAM wrote no weights into %s", staging)
+    shutil.rmtree(staging, ignore_errors=True)
+
+
+def _drop_partial(root: str, model_id: str, log: logging.Logger) -> None:
+    """Remove a checkpoint a failed load left in the shared folder.
+
+    Nothing else is deleted: a tokenizer without its checkpoint is harmless,
+    and the checkpoint's presence is what the next start reads as a model.
+    """
+    path = checkpoint_path(root, model_id)
+    if not os.path.isfile(path):
+        return
+    try:
+        os.remove(path)
+    except OSError as error:
+        log.warning("Incomplete GigaAM checkpoint %s was not removed: %s",
+                    path, error)
 
 
 def read_wav_16k(path: str) -> Any:
@@ -98,7 +165,7 @@ class GigaAMEngine:
 
     def _root(self) -> str:
         """Where the GigaAM weights live, under the shared models folder."""
-        return os.path.join(MODELS_DIR, "gigaam")
+        return root()
 
     def _device(self) -> str:
         """The torch device string: cuda only when the config wants it and
@@ -123,25 +190,46 @@ class GigaAMEngine:
         The first call downloads the checkpoint (~464 MB) into
         ``MODELS_DIR/gigaam`` from the Sber CDN; the package reports no
         progress, so the load line in the log is what the person watches.
-        ``fp16_encoder`` defaults to True in the package and is required
-        False on CPU, so it follows the device decided here.
+
+        A download goes into a staging folder inside ``MODELS_DIR`` and moves
+        into ``gigaam`` only after ``load_model`` returned: an interrupted one
+        never leaves a folder the next start would read as a model, and the
+        package's own progress bar cannot write into the ``None`` streams a
+        windowed interpreter has (card-408). ``fp16_encoder`` defaults to True
+        in the package and is required False on CPU, so it follows the device
+        decided here.
         """
         import gigaam
         import gigaam.model as gigaam_model
         gigaam_model.load_audio = read_wav_16k
         self._gigaam = gigaam
         root = self._root()
-        os.makedirs(root, exist_ok=True)
+        os.makedirs(MODELS_DIR, exist_ok=True)
         model_id = self._model_id()
         with self._lock:
             t0 = time.time()
             device = self._device()
-            self.model = gigaam.load_model(
-                model_id,
-                fp16_encoder=device == "cuda",
-                device=device,
-                download_root=root,
-            )
+            staging = ""
+            if _weights_ready(root, model_id):
+                download_root = root
+            else:
+                staging = tempfile.mkdtemp(prefix="gigaam-", dir=MODELS_DIR)
+                download_root = staging
+            try:
+                with streams.devnull_streams():
+                    self.model = gigaam.load_model(
+                        model_id,
+                        fp16_encoder=device == "cuda",
+                        device=device,
+                        download_root=download_root,
+                    )
+                if staging:
+                    _keep_weights(staging, root, self.log)
+            except Exception:
+                if staging:
+                    shutil.rmtree(staging, ignore_errors=True)
+                    _drop_partial(root, model_id, self.log)
+                raise
             self.log.info("GigaAM %s loaded in %.1f s (device=%s)",
                           model_id, time.time() - t0, device)
 

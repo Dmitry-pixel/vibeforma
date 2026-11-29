@@ -11,6 +11,8 @@ import json
 import logging
 import math
 import os
+import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -28,6 +30,7 @@ from config import (
 )
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 from transcript import Segment, Word, words_text
+from vibeforma import streams
 
 try:  # faster-whisper >= 1.1 ships the batched wrapper; older builds do not
     from faster_whisper import BatchedInferencePipeline
@@ -260,6 +263,20 @@ class ModelNotInstalled(ValueError):
 
 class ModelPathInvalid(ValueError):
     """A configured model folder is not a usable CTranslate2 model."""
+
+
+class ModelDownloadError(Exception):
+    """The model's weights did not arrive; ``model`` says which one failed.
+
+    Raised by ``_resolve_model`` when the first-time download leaves no usable
+    model behind. The load path tells this apart from a weights error: the
+    person sees a download cause and a second try, not a broken model
+    (card-408).
+    """
+
+    def __init__(self, model: str, reason: str) -> None:
+        self.model = model
+        super().__init__(f"model {model} did not download: {reason}")
 
 
 def check_model(requested: str, cfg_model: str) -> str:
@@ -496,6 +513,41 @@ def _model_folder_problem(folder: str) -> str | None:
     return None
 
 
+def _drop_folder(folder: str, log) -> None:
+    """Remove a half-written model folder; a failure is logged, never raised.
+
+    A folder left behind by an interrupted download is worse than no folder at
+    all: the next start would take it for an installed model.
+    """
+    if not folder or not os.path.exists(folder):
+        return
+    try:
+        if os.path.isdir(folder):
+            shutil.rmtree(folder)
+        else:
+            os.remove(folder)
+    except OSError as error:
+        log.warning("Incomplete model folder %s was not removed: %s",
+                    folder, error)
+
+
+def _replace_folder(source: str, target: str, log) -> None:
+    """Move a finished download into ``target``, replacing a broken one.
+
+    ``target`` was just read as an unusable model (``_model_folder_problem``),
+    so it steps aside for the new folder; a folder that exists on Windows
+    cannot be replaced in one call.
+    """
+    if os.path.isdir(target):
+        _drop_folder(target, log)
+    elif os.path.exists(target):
+        os.remove(target)
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    os.replace(source, target)
+
+
 def _resolve_model(name, log):
     """Path or repo id to load: a configured folder first, then models/<name>
     inside the service folder, the shared HF cache second, a fresh download
@@ -504,6 +556,11 @@ def _resolve_model(name, log):
     A folder is never turned into a repo id and never downloaded: the folder
     is validated here, and a missing or broken ``model.bin`` raises
     ``ModelPathInvalid`` with the file named.
+
+    The first-time download lands in a temporary folder inside ``MODELS_DIR``
+    and moves into ``models/<name>`` only after it validates: an interrupted
+    one leaves nothing the next start could mistake for a model, and its
+    failure is a ``ModelDownloadError`` naming the model.
     """
     folder = _model_path(name)
     if folder is not None:
@@ -515,17 +572,36 @@ def _resolve_model(name, log):
         return folder, True
 
     local = os.path.join(MODELS_DIR, name)
-    if os.path.exists(os.path.join(local, "model.bin")):
+    problem = _model_folder_problem(local)
+    if problem is None:
         return local, True  # local dir: no hub access at all
+    if os.path.exists(local):
+        log.warning("Model folder %s is not usable (%s); downloading again",
+                    local, problem)
     repo = _repo_id(name)
     with contextlib.suppress(Exception):
         from huggingface_hub import snapshot_download
+        streams.quiet_hub_progress()
         snapshot_download(repo, local_files_only=True)
         return name, True   # already in the shared HF cache
     os.makedirs(MODELS_DIR, exist_ok=True)
     log.info("Downloading model %s to %s (first-time install)", name, local)
     from huggingface_hub import snapshot_download
-    snapshot_download(repo, local_dir=local)
+    streams.quiet_hub_progress()
+    staging = tempfile.mkdtemp(prefix=".download-", dir=MODELS_DIR)
+    try:
+        with streams.devnull_streams():
+            snapshot_download(repo, local_dir=staging)
+        problem = _model_folder_problem(staging)
+        if problem:
+            raise ModelDownloadError(name, f"the download is incomplete: {problem}")
+        _replace_folder(staging, local, log)
+    except ModelDownloadError:
+        _drop_folder(staging, log)
+        raise
+    except Exception as error:  # the network, the hub or the disk failed
+        _drop_folder(staging, log)
+        raise ModelDownloadError(name, str(error) or type(error).__name__) from error
     return local, False
 
 
@@ -1563,15 +1639,26 @@ class ASR:
         serving and leaves ``cfg["model"]`` pointing at the model that is
         actually in memory, so a bad switch never kills dictation outright.
         """
+        try:
+            self.switch_model(name)
+        except Exception as e:
+            self.log.exception("Model switch failed: %s", e)
+            return False
+        return True
+
+    def switch_model(self, name) -> None:
+        """Swap the model in place; any failure reaches the caller.
+
+        Same work as ``reload_model``, except that the reason is not
+        swallowed: the settings path tells a download that never finished
+        (``ModelDownloadError``, card-408) from weights that would not load,
+        and names the right cause to the person.
+        """
         with self._lock:
             self.log.info("Switching model to %s", name)
             t0 = time.time()
-            try:
-                loaded = _make_model(name, self.cfg["device"],
-                                     self.cfg["compute_type"], self.log)
-            except Exception as e:
-                self.log.exception("Model switch failed: %s", e)
-                return False
+            loaded = _make_model(name, self.cfg["device"],
+                                 self.cfg["compute_type"], self.log)
             old = self.model
             self.model = loaded
             self._batched = None
@@ -1580,4 +1667,3 @@ class ASR:
             del old
             gc.collect()
             self.log.info("Model %s loaded in %.1f s", name, time.time() - t0)
-            return True

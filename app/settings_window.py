@@ -39,6 +39,7 @@ from config import (
     MAX_APP_PROFILES,
     MODEL_GB,
     MODELS,
+    MODELS_DIR,
     VERSION,
     normalize_app_profiles,
 )
@@ -128,6 +129,80 @@ def phase_text(tr, p):
     if ph == "error":
         return tr("dlg.phase_error", detail=p.get("detail", ""))
     return "…"
+
+
+def cuda_available():
+    """Whether this machine's torch can run CUDA; an absent torch is no (card-407).
+
+    The venv may hold a cpu build or no torch at all, so the probe never
+    raises: the header states what runs, not what the config asked for.
+    """
+    with contextlib.suppress(Exception):
+        import torch
+        return bool(torch.cuda.is_available())
+    return False
+
+
+def accel_label(cuda, compute_type):
+    """The header's acceleration fact: CUDA only when torch sees it (card-407).
+
+    A config that asks for cuda on a cpu-only torch used to print CUDA while
+    the engine ran on the CPU. The compute type is shown exactly as the
+    config holds it: the header never rewrites what the loader will ask for.
+    """
+    kind = str(compute_type or "").strip()
+    device = "CUDA" if cuda else "CPU"
+    return f"{device} {kind}" if kind else device
+
+
+def model_on_disk(name, engine=None):
+    """Whether the engine's files for this model are on disk already (card-407).
+
+    A folder value is on disk when ``model_folders.folder_problem`` finds
+    nothing wrong; a catalog name when VibeForma's own copy under
+    ``MODELS_DIR`` is there; a GigaAM checkpoint when its weights sit in the
+    shared ``MODELS_DIR/gigaam``. The row asks the disk, never the network.
+    """
+    value = str(name or "").strip()
+    if not value:
+        return False
+    if engine == engine_catalog.GIGAAM:
+        try:
+            import asr_gigaam
+            return asr_gigaam.weights_ready(value)
+        except Exception:  # noqa: BLE001 - no package, no weights
+            return False
+    folder = model_folders.folder_of(value)
+    if folder is None:
+        folder = os.path.join(MODELS_DIR, value)
+    return model_folders.folder_problem(folder) is None
+
+
+def model_state_key(name, engine=None):
+    """The state key of one model row: on disk, or still to be downloaded."""
+    return ("model.state_on_disk" if model_on_disk(name, engine)
+            else "model.state_download")
+
+
+# The causes the window can name on its own. A download that never finished
+# keeps the wording card-408 already ships; any other reason is journal text.
+SWITCH_REASON_KEYS = ("notify.model_download_failed",)
+
+
+def switch_failed_line(tr, switch):
+    """The line a failed model switch leaves in the model block (card-407).
+
+    ``switch`` is the service's ``live["model_switch"]``: the pick, whether it
+    loaded and the reason. A reason that is a shipped key is spelled out
+    above the line; raw text stays in the journal, where the line points.
+    """
+    name = str(switch.get("name") or "")
+    current = str(switch.get("current") or "")
+    text = tr("model.switch_failed", name=name, current=current)
+    reason = str(switch.get("reason") or "")
+    if reason in SWITCH_REASON_KEYS:
+        text = tr(reason, name=name) + "\n" + text
+    return text
 
 
 def retranscription_confidence(segments):
@@ -411,7 +486,7 @@ class SettingsWindow:
         tk.Label(head, text=VERSION, font=("Segoe UI", 8), fg=DIM,
                  bg=FIELD_BG, padx=self._px(6), pady=self._px(1)).pack(
                      side="left")
-        device = str(self.cfg.get("device", "cuda")).upper()
+        device = accel_label(cuda_available(), self.cfg.get("compute_type"))
         lang = LANG_NAMES.get(str(self.cfg.get("language", "en")),
                               str(self.cfg.get("language", "en")))
         tk.Label(head, text=f"{device}  ·  {lang}", font=("Segoe UI", 9),
@@ -684,6 +759,27 @@ class SettingsWindow:
         self._row(f, self.tr("settings.source"),
                   self._opt(f, self.v_source, list(self._source_by_name)))
         self._note(f, self.tr("settings.note_source"))
+        # The input device belongs beside the sound source: it is chosen for
+        # this take, and the System tab no longer repeats it (card-407). The
+        # tab builds against a service without audio too, where the system
+        # default is the only truthful entry.
+        getter = getattr(getattr(self, "svc", None), "input_device_names", None)
+        names = list(getter() or []) if callable(getter) else []
+        default_label = self.tr("settings.device_default")
+        self._device_default = default_label
+        self._device_by_name = {default_label: ""}
+        self._device_by_name.update({name: name for name in names})
+        current = str(c.get("input_device", ""))
+        if current and current not in names:
+            # A saved device that is not present right now keeps its own
+            # entry: Save carries it over instead of erasing the choice to
+            # the system default, so reconnecting it restores the pick.
+            self._device_by_name[current] = current
+        shown = next((disp for disp, val in self._device_by_name.items()
+                      if val == current), default_label)
+        self.v_device = tk.StringVar(value=shown)
+        self._row(f, self.tr("settings.device"),
+            self._opt(f, self.v_device, list(self._device_by_name), width=24))
         # The field shows the effective path, so an empty key reads as the
         # default folder and a redirected Documents profile still shows the
         # real place a take lands in.
@@ -857,50 +953,13 @@ class SettingsWindow:
         self._pane_heading(f, "tabs.model", "settings.sub_model")
         # -- tab: model & language --------------------------------------------
         self._build_engine_block(f)
-        self._build_gigaam_block(f)
-        self._head(f, self.tr("model.g"))
-        # The Whisper row, its folders and the revision updates below belong
-        # to files, the HTTP API and re-recognition; dictation follows the
-        # engine above, so none of them looks broken while GigaAM runs.
+        # The selected engine's own model sits right under the engine row: one
+        # block, and a switch redraws only that block.
+        self._build_model_block(f)
+        # Files, the HTTP API and history re-recognition stay on Whisper even
+        # while dictation runs on GigaAM: the fact belongs to the tab, not to
+        # one engine's block (card-407).
         self._note(f, self.tr("model.scope_whisper"))
-        self.v_model = tk.StringVar(value=str(c.get("model", "large-v3-turbo")))
-        self._row(f, self.tr("model.choose"), self._opt(f, self.v_model, MODELS, width=16))
-        self.model_desc = tk.Label(f, text="", font=("Segoe UI", 9),
-                                   fg=DIM, bg=BG, wraplength=self._px(400),
-                                   justify="left")
-        self.model_desc.grid(row=self.rows.get(f, 0), column=0, columnspan=2,
-                             sticky="w", padx=self._px(16))
-        self.rows[f] = self.rows.get(f, 0) + 1
-        self._update_model_desc()
-        self.v_model.trace_add("write", lambda *a: self._update_model_desc())
-        self.v_keep = tk.BooleanVar(value=bool(c.get("model_keep_old", True)))
-        self._bind(f, self.v_keep, self.tr("model.keep"))
-        self.model_folders = model_folders.normalize(c.get("model_folders"))
-        self._head(f, self.tr("model.local_g"))
-        self._note(f, self.tr("model.local_note"))
-        self.folder_list = tk.Listbox(f, height=4, width=46, bg=FIELD_BG,
-                                      fg=FG, relief="flat",
-                                      highlightthickness=0,
-                                      selectbackground="#2E86DE",
-                                      exportselection=False,
-                                      font=("Segoe UI", 9))
-        self._full(f, self.folder_list)
-        folder_btns = tk.Frame(f, bg=BG)
-        for text, command in (
-                (self.tr("model.folder_add"), self._add_model_folder),
-                (self.tr("model.folder_use"), self._use_model_folder),
-                (self.tr("model.folder_remove"), self._remove_model_folder),
-                (self.tr("model.folder_builtin"), self._use_builtin_model)):
-            tk.Button(folder_btns, text=text, command=command, bg="#22262E",
-                      fg=FG, relief="flat", activebackground="#2A2F38",
-                      activeforeground=FG, cursor="hand2").pack(
-                          side="left", padx=(0, 6))
-        self._full(f, folder_btns)
-        self.model_folder_status = tk.Label(
-            f, text="", font=("Segoe UI", 9), fg="#9FE0A8", bg=BG,
-            wraplength=self._px(420), justify="left", anchor="w")
-        self._full(f, self.model_folder_status)
-        self._refresh_model_folders()
         self._head(f, self.tr("settings.g_lang"))
         lang_pairs = [(LANG_NAMES.get(x, x), x) for x in LANGS]
         self._lang_by_name = dict(lang_pairs)
@@ -933,11 +992,6 @@ class SettingsWindow:
         self._row(f, self.tr("settings.ui_lang"),
             self._opt(f, self.v_ui, [d for d, _ in ui_pairs], width=16))
         self._note(f, self.tr("settings.note_ui"))
-        self.model_status = tk.Label(f, text="", font=("Segoe UI", 9),
-                                     fg="#9FE0A8", bg=BG, wraplength=self._px(420),
-                                     justify="left", anchor="w")
-        self._full(f, self.model_status)
-        self._build_model_update_block(f)
         self._refresh_dictation_rows(force=True)
         self.win.after(700, self._poll_dictation_rows)
 
@@ -1027,6 +1081,98 @@ class SettingsWindow:
             # follows the choice in flight until the service settles.
             self._engine_pending = engine_id
 
+    def _build_model_block(self, f):
+        """The chosen engine's model, one block under the engine row (card-407).
+
+        Both variants are built once and only the current engine's is
+        gridded, so a switch is a regrid, never a rebuild: the rows keep
+        their state and the window keeps its size.
+        """
+        self.whisper_box = tk.Frame(f, bg=BG)
+        self._full(f, self.whisper_box)
+        self._frame_key[self.whisper_box] = "model"
+        self.rows[self.whisper_box] = 0
+        self._build_whisper_model_block(self.whisper_box)
+        self.gigaam_box = tk.Frame(f, bg=BG)
+        self._full(f, self.gigaam_box)
+        self._frame_key[self.gigaam_box] = "model"
+        self.rows[self.gigaam_box] = 0
+        self._build_gigaam_block(self.gigaam_box)
+        self._show_engine_model(self._engine_code())
+
+    def _show_engine_model(self, engine=None):
+        """Grid only the chosen engine's model block; the other one hides.
+
+        The engine may be switched from the tray as well, so the caller passes
+        the service's current engine when it polls (card-407).
+        """
+        if not hasattr(self, "whisper_box"):
+            return
+        engine = engine or self._engine_code()
+        with contextlib.suppress(tk.TclError):
+            if engine == engine_catalog.GIGAAM:
+                self.whisper_box.grid_remove()
+                self.gigaam_box.grid()
+            else:
+                self.gigaam_box.grid_remove()
+                self.whisper_box.grid()
+
+    def _build_whisper_model_block(self, f):
+        """Whisper's active model, its folders and the revision updates."""
+        c = self.cfg
+        self._head(f, self.tr("model.g"))
+        self.v_model = tk.StringVar(value=str(c.get("model", "large-v3-turbo")))
+        self._row(f, self.tr("model.choose"),
+                  self._opt(f, self.v_model, MODELS, width=16))
+        self.model_desc = tk.Label(f, text="", font=("Segoe UI", 9),
+                                   fg=DIM, bg=BG, wraplength=self._px(400),
+                                   justify="left")
+        self.model_desc.grid(row=self.rows.get(f, 0), column=0, columnspan=2,
+                             sticky="w", padx=self._px(16))
+        self.rows[f] = self.rows.get(f, 0) + 1
+        # The row says whether these files are already here: a pick that still
+        # has to download is the fact behind a first switch that takes minutes
+        # (card-407).
+        self.model_state = tk.Label(f, text="", font=("Segoe UI", 9),
+                                    fg=DIM, bg=BG, wraplength=self._px(400),
+                                    justify="left", anchor="w")
+        self._full(f, self.model_state)
+        self._update_model_desc()
+        self.v_model.trace_add("write", lambda *a: self._update_model_desc())
+        self.v_keep = tk.BooleanVar(value=bool(c.get("model_keep_old", True)))
+        self._bind(f, self.v_keep, self.tr("model.keep"))
+        self.model_folders = model_folders.normalize(c.get("model_folders"))
+        self._head(f, self.tr("model.local_g"))
+        self._note(f, self.tr("model.local_note"))
+        self.folder_list = tk.Listbox(f, height=4, width=46, bg=FIELD_BG,
+                                      fg=FG, relief="flat",
+                                      highlightthickness=0,
+                                      selectbackground="#2E86DE",
+                                      exportselection=False,
+                                      font=("Segoe UI", 9))
+        self._full(f, self.folder_list)
+        folder_btns = tk.Frame(f, bg=BG)
+        for text, command in (
+                (self.tr("model.folder_add"), self._add_model_folder),
+                (self.tr("model.folder_use"), self._use_model_folder),
+                (self.tr("model.folder_remove"), self._remove_model_folder),
+                (self.tr("model.folder_builtin"), self._use_builtin_model)):
+            tk.Button(folder_btns, text=text, command=command, bg="#22262E",
+                      fg=FG, relief="flat", activebackground="#2A2F38",
+                      activeforeground=FG, cursor="hand2").pack(
+                          side="left", padx=(0, 6))
+        self._full(f, folder_btns)
+        self.model_folder_status = tk.Label(
+            f, text="", font=("Segoe UI", 9), fg="#9FE0A8", bg=BG,
+            wraplength=self._px(420), justify="left", anchor="w")
+        self._full(f, self.model_folder_status)
+        self._refresh_model_folders()
+        self.model_status = tk.Label(f, text="", font=("Segoe UI", 9),
+                                     fg="#9FE0A8", bg=BG, wraplength=self._px(420),
+                                     justify="left", anchor="w")
+        self._full(f, self.model_status)
+        self._build_model_update_block(f)
+
     def _gigaam_model_ids(self):
         """The GigaAM checkpoints this product offers (``asr_gigaam.MODELS``)."""
         try:
@@ -1059,6 +1205,12 @@ class SettingsWindow:
                                      list(self._gigaam_by_name), width=20)
         self._row(f, self.tr("settings.gigaam_model"), self.gigaam_menu)
         self._note(f, self.tr("settings.note_gigaam_model"))
+        # The checkpoint's own state: the weights sit in the shared folder, or
+        # the first dictation on this engine downloads them (card-407).
+        self.gigaam_state = tk.Label(f, text="", font=("Segoe UI", 9),
+                                     fg=DIM, bg=BG, wraplength=self._px(400),
+                                     justify="left", anchor="w")
+        self._full(f, self.gigaam_state)
         # A disabled menu still receives Enter and Leave: the reason travels
         # with the row instead of sitting in a note the person has to find.
         self.gigaam_hint = Hint(self.gigaam_menu, self._px)
@@ -1101,6 +1253,9 @@ class SettingsWindow:
         label = self._gigaam_label(pinned)
         if self.v_gigaam.get() != label:
             self.v_gigaam.set(label)
+        if hasattr(self, "gigaam_state"):
+            self.gigaam_state.configure(text=self.tr(
+                model_state_key(pinned, engine_catalog.GIGAAM)))
 
     def _sync_lang_button(self):
         """The menubutton shows the chosen language; the trace keeps it live."""
@@ -1169,6 +1324,7 @@ class SettingsWindow:
             self._engine_pending = ""
         changed = force or engine != getattr(self, "_engine_drawn", None)
         self._engine_drawn = engine
+        self._show_engine_model(engine)
         if not changed:
             self._refresh_gigaam_row()
             return
@@ -1819,22 +1975,6 @@ class SettingsWindow:
             value=bool(c.get("notify_text", False)))
         self._bind(f, self.v_notify_text, self.tr("settings.notify_text"))
         self._head(f, self.tr("sys.g_startup"))
-        names = self.svc.input_device_names() or []
-        default_label = self.tr("settings.device_default")
-        self._device_default = default_label
-        self._device_by_name = {default_label: ""}
-        self._device_by_name.update({name: name for name in names})
-        current = str(c.get("input_device", ""))
-        if current and current not in names:
-            # A saved device that is not present right now keeps its own
-            # entry: Save carries it over instead of erasing the choice to
-            # the system default, so reconnecting it restores the pick.
-            self._device_by_name[current] = current
-        shown = next((disp for disp, val in self._device_by_name.items()
-                      if val == current), default_label)
-        self.v_device = tk.StringVar(value=shown)
-        self._row(f, self.tr("settings.device"),
-            self._opt(f, self.v_device, list(self._device_by_name), width=24))
         self.v_autostart = tk.BooleanVar(value=bool(c.get("autostart", True)))
         self._bind(f, self.v_autostart, self.tr("settings.autostart_w"))
         btn_setup = tk.Button(f, text=self.tr("settings.onboarding"),
@@ -2079,14 +2219,22 @@ class SettingsWindow:
             pass
 
     def _sync_model_after_switch(self):
-        """The live value wins after a switch; a failed one restored the old.
+        """The live value wins after a switch; a failed one names its cause.
 
         The switch worker puts the previous model back in the shared config
         when loading fails, so mirroring it here keeps the Active model field
-        and the current mark truthful instead of showing the broken pick.
+        and the current mark truthful; the outcome in ``svc.live`` says which
+        model stayed and why the pick did not take (card-407).
         """
+        live = getattr(self.svc, "live", None) or {}
+        switch = dict(live.get("model_switch") or {})
+        switch["current"] = str(self.cfg.get("model") or "")
         with contextlib.suppress(tk.TclError):
-            self.v_model.set(str(self.cfg.get("model") or ""))
+            if hasattr(self, "v_model"):
+                self.v_model.set(switch["current"])
+            if switch and not switch.get("ok"):
+                self.model_status.configure(
+                    text=switch_failed_line(self.tr, switch))
             self._refresh_model_folders()
 
     # -- dictionary tab ------------------------------------------------------
@@ -2807,6 +2955,8 @@ class SettingsWindow:
                 # A model folder or a repo id: the catalog has no blurb.
                 text = self.tr("model.custom_desc", value=name)
             self.model_desc.configure(text=text)
+            if hasattr(self, "model_state"):
+                self.model_state.configure(text=self.tr(model_state_key(name)))
 
     def _open_doctor(self):
         import doctor

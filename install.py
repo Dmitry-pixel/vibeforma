@@ -101,6 +101,7 @@ from install_steps import (
     cleanup_fresh,
     copy_app,
     copy_test_wav,
+    fresh_cleanup,
     gigaam_install,
     gigaam_step,
     make_venv,
@@ -141,7 +142,7 @@ __all__ = [
     ask_console, backup_target, check_arch, check_disk,
     check_python_version, check_windows, check_writable, choose_setup,
     choose_target, cleanup_fresh, copy_app, copy_test_wav, default_model,
-    detect_compute, free_bytes, gigaam_install, gigaam_step, hf_hub_cache_dir,
+    detect_compute, free_bytes, fresh_cleanup, gigaam_install, gigaam_step, hf_hub_cache_dir,
     installer_language, installer_text,
     language_from_locale, legacy_detected, legacy_dir, log_path_default,
     looks_like_install, make_shortcuts, make_venv,
@@ -259,6 +260,7 @@ def run(args, log):
 
     backup = None
     keep_backup = False
+    remove_fresh = fresh_cleanup(target, created, state)
     try:
         if state == "existing":
             # the backup runs before write_marker: taken after it, the
@@ -322,20 +324,14 @@ def run(args, log):
                 target, backup, device, log, make_venv=make_venv,
                 pip_install=pip_install, gigaam_install=gigaam_install)
         else:
-            # the log handle would keep logs/install.log locked, so the
-            # fresh-install cleanup could not remove the target folder
-            log.close()
-            cleanup_fresh(target, created)
-            log.start()
+            remove_fresh(log)
             log.write("   partial installation removed")
         log.write(f"Log: {log.path}")
         return 1
     except InstallError as error:
         log.write(f"[X] Installation could not start: {error}")
         if state == "fresh":
-            log.close()
-            cleanup_fresh(target, created)
-            log.start()
+            remove_fresh(log)
         log.write(f"Log: {log.path}")
         return 1
     finally:

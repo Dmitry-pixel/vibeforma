@@ -509,3 +509,113 @@ def test_dry_run_with_a_folder_config_plans_without_crashing(monkeypatch, tmp_pa
         "--log", str(tmp_path / "install.log")])
 
     assert install.main() == 0
+
+
+# ---------------------------------------------------------------------------
+# card-403: a service run from the sources keeps its runtime next to the code
+# (app/config.py puts DATA_DIR in app/), so copy_app must take the product
+# entries and leave config.json, statistics, history, locks, logs, models and
+# recorded audio behind. The target config comes from the config step.
+def live_source(tmp_path):
+    """An app/ tree that ran once: the product entries plus its runtime state."""
+    source = tmp_path / "src"
+    (source / "assets").mkdir(parents=True)
+    (source / "assets" / "icon.ico").write_text("icon", encoding="utf-8")
+    (source / "main.py").write_text("print('main')\n", encoding="utf-8")
+    (source / "uninstall.py").write_text("print('uninstall')\n", encoding="utf-8")
+    (source / "requirements.txt").write_text("pytest\n", encoding="utf-8")
+    (source / "config.json").write_text(
+        json.dumps({"model": "large-v3", "language": "ru"}), encoding="utf-8")
+    (source / "stats.json").write_text('{"words": 10}', encoding="utf-8")
+    (source / "history.jsonl").write_text('{"text": "x"}\n', encoding="utf-8")
+    (source / "corrections.json").write_text("{}", encoding="utf-8")
+    (source / "service.lock").write_text("1234", encoding="utf-8")
+    (source / "status.json").write_text("{}", encoding="utf-8")
+    (source / "location.json").write_text("{}", encoding="utf-8")
+    (source / "history_audio").mkdir()
+    (source / "history_audio" / "x.wav").write_bytes(b"RIFF")
+    (source / "logs").mkdir()
+    (source / "logs" / "app.log").write_text("log", encoding="utf-8")
+    (source / "models").mkdir()
+    return source
+
+
+def fake_installer_run(args, **kwargs):
+    out = "3.11\n" if "-c" in args else ""
+    return subprocess.CompletedProcess(args, 0, out, "")
+
+
+def quiet_install(monkeypatch, target, tmp_path):
+    """Substitute the subprocess and the side-effect steps of install.main."""
+    monkeypatch.setattr(install.subprocess, "run", fake_installer_run)
+    monkeypatch.setattr(install, "write_uninstall_entry", lambda *a, **k: True)
+    monkeypatch.setattr(install, "detect_compute", lambda cpu: ("cpu", "int8"))
+    monkeypatch.setattr(install, "windows_language", lambda: "en")
+    monkeypatch.setattr(sys, "argv", [
+        "install.py", "--model", "small", "--target", str(target),
+        "--no-run", "--log", str(tmp_path / "install.log")])
+    return install.main()
+
+
+@pytest.mark.windows
+def test_copy_app_takes_the_product_not_the_whole_source_tree(
+        monkeypatch, tmp_path):
+    import install_steps
+
+    source = live_source(tmp_path)
+    monkeypatch.setattr(install_steps, "APP_DIR", str(source))
+    target = tmp_path / "vf"
+
+    install_steps.copy_app(str(target))
+
+    names = set(os.listdir(str(target)))
+    assert {"main.py", "uninstall.py", "requirements.txt", "assets"} <= names
+    assert (target / "assets" / "icon.ico").is_file()
+    for name in ("config.json", "stats.json", "history.jsonl",
+                 "corrections.json", "service.lock", "status.json",
+                 "location.json", "history_audio", "logs", "models"):
+        assert name not in names, f"{name} came from the source's runtime"
+
+
+@pytest.mark.windows
+def test_a_fresh_target_gets_the_config_step_not_the_source_config(
+        monkeypatch, tmp_path):
+    import install_steps
+
+    source = live_source(tmp_path)
+    monkeypatch.setattr(install_steps, "APP_DIR", str(source))
+    target = tmp_path / "vf"
+
+    assert quiet_install(monkeypatch, target, tmp_path) == 0
+
+    cfg = json.loads((target / "config.json").read_text(encoding="utf-8"))
+    assert cfg["model"] == "small"
+    assert cfg["device"] == "cpu"
+    assert cfg["compute_type"] == "int8"
+    assert cfg["language"] == "en"
+
+
+@pytest.mark.windows
+def test_a_reinstall_keeps_the_targets_model_and_language(
+        monkeypatch, tmp_path):
+    import install_steps
+
+    source = live_source(tmp_path)
+    monkeypatch.setattr(install_steps, "APP_DIR", str(source))
+    target = tmp_path / "vf"
+    target.mkdir()
+    (target / "main.py").write_text("old main\n", encoding="utf-8")
+    (target / "run.cmd").write_text("old run\n", encoding="utf-8")
+    (target / "config.json").write_text(json.dumps({
+        "model": "large-v3", "device": "cuda", "compute_type": "float16",
+        "language": "ru"}), encoding="utf-8")
+
+    assert quiet_install(monkeypatch, target, tmp_path) == 0
+
+    cfg = json.loads((target / "config.json").read_text(encoding="utf-8"))
+    assert cfg["model"] == "large-v3"
+    assert cfg["language"] == "ru"
+    # the code is the product's, the device is fixed by the machine
+    assert (target / "main.py").read_text(encoding="utf-8") == "print('main')\n"
+    assert cfg["device"] == "cpu"
+    assert cfg["compute_type"] == "int8"

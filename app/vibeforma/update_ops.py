@@ -12,6 +12,7 @@ import time
 import urllib.parse
 from typing import Any
 
+import model_catalog
 from config import SERVICE_DIR, VERSION
 
 from . import STATE_IDLE, STATE_UPDATING
@@ -43,6 +44,19 @@ INSTALL_MARKER_NAME = ".vibeforma-install.json"
 def _remove_tree(path: str) -> None:
     """Best-effort removal of the update's temporary folder."""
     shutil.rmtree(path, ignore_errors=True)
+
+
+def interrupted_install(marker: dict[str, Any], version: str) -> bool:
+    """Whether the marker names this version as installed but unfinished.
+
+    The installer writes the marker last and leaves ``complete: false``
+    until it finishes, so a killed install leaves that record behind for
+    exactly one version and the next start can name it (card-406).
+    """
+    if marker.get("complete"):
+        return False
+    return (str(marker.get("version") or "").lstrip("v")
+            == str(version).lstrip("v"))
 
 
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -256,6 +270,9 @@ class UpdateActions(ServiceHost):
         def _work() -> None:
             import updater
             self._set_state(STATE_UPDATING)
+            # The panel reads this shared stamp: 0.0 means no install, the
+            # monotonic start feeds its "mm:ss" clock (card-406).
+            self.live["update_started"] = time.monotonic()
             if self.tray:
                 self.tray.notify(self.tr("notify.update_applying", ver=tag))
             ok = False
@@ -270,8 +287,16 @@ class UpdateActions(ServiceHost):
                 env[updater.UPDATE_TARGET_ENV] = SERVICE_DIR
                 env[updater.UPDATE_ZIP_ENV] = zip_path
                 env[updater.UPDATE_SUMS_ENV] = sums_path
+                model = str(self.cfg.get("model") or "")
+                # install.py refuses a model outside its catalog with exit 1,
+                # so a custom or local model never travels: the installer
+                # then keeps the model of config.json and opens no dialog
+                # (card-406).
+                known_model = model if model in model_catalog.MODELS else ""
+                if known_model:
+                    env[updater.UPDATE_MODEL_ENV] = known_model
                 proc = subprocess.Popen(  # noqa: S603 - fixed argv, paths via env
-                    updater.github_install_command(),
+                    updater.github_install_command(model=known_model),
                     cwd=SERVICE_DIR, env=env, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, text=True,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -298,6 +323,7 @@ class UpdateActions(ServiceHost):
             except Exception as e:  # noqa: BLE001 - the worker must report, not crash
                 self.log.warning("Update install failed: %s", e)
             finally:
+                self.live["update_started"] = 0.0
                 if work_dir:
                     _remove_tree(work_dir)
             tail = ((out or "") + (err or "")).strip()[-800:]
@@ -347,6 +373,28 @@ class UpdateActions(ServiceHost):
         wanted = str(tag or "").lstrip("v")
         return bool(data.get("complete")) and \
             str(data.get("version") or "") == wanted
+
+    def note_interrupted_install(self) -> bool:
+        """Name one unfinished install of this version, once per start.
+
+        The marker at the service root is the installer's own record: a
+        killed bootstrap leaves ``complete: false`` for the version whose
+        files are already on disk. The log line and one tray notice tell the
+        user to run the installer again instead of guessing (card-406).
+        """
+        path = os.path.join(SERVICE_DIR, INSTALL_MARKER_NAME)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict) or not interrupted_install(data, VERSION):
+            return False
+        self.log.warning("Install of %s did not finish: %s says complete:false",
+                         VERSION, path)
+        if self.tray:
+            self.tray.notify(self.tr("notify.install_incomplete"))
+        return True
 
     def dismiss_pending_update(self) -> None:
         self.pending_update = None

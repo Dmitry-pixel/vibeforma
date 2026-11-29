@@ -6,6 +6,7 @@ import secrets
 import threading
 from typing import TYPE_CHECKING, Any
 
+import asr
 import engine_catalog
 import errors
 import model_folders
@@ -144,17 +145,45 @@ class SettingsOps(ServiceHost):
 
         def _load() -> None:
             self._set_state(STATE_LOADING)
-            ok = self.asr.reload_model(name)
+            # A first-time download that never finished is named as one: the
+            # person checks the network and picks the model again, while a
+            # weights error keeps the old wording. Either way reload keeps the
+            # previous model serving, so the service returns to idle like the
+            # settings and engine paths do; STATE_ERROR here would mute the
+            # hotkey for a model that still works.
+            notified = "notify.model_ok"
+            reason = ""
+            try:
+                self.asr.switch_model(name)
+            except asr.ModelDownloadError as error:
+                self.log.warning("Model %s did not download: %s", name, error)
+                notified = "notify.model_download_failed"
+                reason = "notify.model_download_failed"
+            except Exception as error:
+                self.log.exception("Model %s failed to load: %s", name, error)
+                notified = "notify.model_failed"
+                reason = "notify.model_failed"
             save(self.cfg)
-            # A failed switch keeps the previous model serving (reload_model
-            # restores the config name), so the service returns to idle like
-            # the settings and engine paths do; STATE_ERROR here would mute
-            # the hotkey for a model that still works.
+            self._publish_model_switch(name, notified == "notify.model_ok",
+                                       reason)
             self._set_state(STATE_IDLE)
             if self.tray:
-                self.tray.notify(self.tr("notify.model_ok", name=name) if ok
-                                 else self.tr("notify.model_failed", name=name))
+                self.tray.notify(self.tr(notified, name=name))
         threading.Thread(target=_load, daemon=True).start()
+
+    def _publish_model_switch(self, name: str, ok: bool, reason: str) -> None:
+        """Record the switch outcome for the settings window (card-407).
+
+        The window reads this after a save and puts the Active model field
+        back on the model that is really serving, naming the cause. A reason
+        that is a locale key is spelled out there; any other text stays in
+        the journal. The live view belongs to the service core, so a bare
+        settings host simply has no window to inform.
+        """
+        live = getattr(self, "live", None)
+        if live is None:
+            return
+        live["model_switch"] = {"name": name, "ok": ok, "reason": reason}
 
     # -- dictation engine (card-385) ----------------------------------------
     def current_engine(self) -> str:
@@ -310,6 +339,7 @@ class SettingsOps(ServiceHost):
                 return
             old = self.cfg["model"]
             if new_name == old:
+                self._publish_model_switch(new_name, True, "")
                 progress.update(phase="done", name=new_name)
                 return
             import asr as asr_mod
@@ -318,6 +348,13 @@ class SettingsOps(ServiceHost):
                 asr_mod._resolve_model(new_name, self.log)
             except Exception as e:
                 self.log.exception("Model download failed: %s", e)
+                # A first-time download that never finished keeps the wording
+                # card-408 ships; a broken local folder is a load failure, not
+                # a download one.
+                reason = ("notify.model_download_failed"
+                          if isinstance(e, asr_mod.ModelDownloadError)
+                          else "notify.model_failed")
+                self._publish_model_switch(new_name, False, reason)
                 progress.update(phase="error",
                                 detail=errors.text(self.cfg, "model", e))
                 return
@@ -327,11 +364,14 @@ class SettingsOps(ServiceHost):
                 # reload_model had already set the new name; put the old back.
                 self.cfg["model"] = old
                 save(self.cfg)
+                self._publish_model_switch(new_name, False,
+                                           "notify.model_failed")
                 progress.update(phase="error",
                                 detail=errors.text(self.cfg, "model",
                                                    RuntimeError("load failed")))
                 return
             save(self.cfg)
+            self._publish_model_switch(new_name, True, "")
             if not keep_old:
                 from config import MODELS_DIR
                 # A user model folder is never a deletion target: the switch
@@ -358,5 +398,7 @@ class SettingsOps(ServiceHost):
                 self.tray.notify(self.tr("notify.model_ok", name=new_name))
         except Exception as e:
             self.log.exception("Model switch failed: %s", e)
+            self._publish_model_switch(
+                new_name, str(self.cfg.get("model") or "") == new_name, "")
             progress.update(phase="error",
                             detail=errors.text(self.cfg, "model", e))

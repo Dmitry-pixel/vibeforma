@@ -37,6 +37,12 @@ PRODUCT_FILES = ("run.cmd", "mcp.cmd", "requirements.txt", "requirements-cuda.tx
                  "requirements-gigaam.txt", "requirements-gigaam.in",
                  "uninstall.cmd", "uninstall.py", "test_ru.wav", "config.json")
 PRODUCT_DIRS = ("assets", "gigaam", "locales", "vibeforma")
+# Two product names never come from the source app/: config.json belongs to
+# the target and is written by the config step, test_ru.wav has its own copy
+# step. The rest of PRODUCT_FILES plus the top-level modules and PRODUCT_DIRS
+# is what the copy step takes; the live service keeps its runtime (stats,
+# history, locks, recordings, logs, models) in app/ next to that code.
+SOURCE_SKIP_FILES = ("config.json", "test_ru.wav")
 OWN_DIRS = (".venv", "models", "logs")
 LOG_TAIL_LINES = 12
 

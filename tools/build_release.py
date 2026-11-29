@@ -118,6 +118,7 @@ APP_FILES = (
     "app/vibeforma/service.py",
     "app/vibeforma/settings_ops.py",
     "app/vibeforma/status.py",
+    "app/vibeforma/streams.py",
     "app/vibeforma/update_ops.py",
     "app/vibeforma/updates.py",
     "app/vibeforma/util.py",

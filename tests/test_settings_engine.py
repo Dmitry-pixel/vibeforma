@@ -259,10 +259,16 @@ def test_whisper_never_takes_a_gigaam_checkpoint(_no_save):
 def test_the_engine_rows_live_on_the_model_tab():
     text = _source()
     tab = _method(text, "_build_model_tab")
-    for name in ("self._build_engine_block", "self._build_gigaam_block",
+    for name in ("self._build_engine_block", "self._build_model_block",
                  "model.scope_whisper", "self._build_lang_menu",
                  "self._refresh_dictation_rows"):
         assert name in tab, name
+    # The model of the chosen engine lives in the block under the engine row
+    # (card-407): both variants are built there, only one is gridded.
+    block = _method(text, "_build_model_block")
+    assert "self._build_gigaam_block" in block
+    assert "self._build_whisper_model_block" in block
+    assert "self._show_engine_model" in block
     engine = _method(text, "_build_engine_block")
     assert "settings.g_engine" in engine
     assert "self.v_engine" in engine
