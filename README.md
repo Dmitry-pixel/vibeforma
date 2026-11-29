@@ -32,7 +32,7 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.14** shows the dictation engine and its model as one block in the settings window, with the state of the weights under the model name — already on disk or to be downloaded — and the microphone row moved to the recording tab. A missing model now downloads without a console: a service under `pythonw` no longer breaks on the download, a failed download keeps the model that was working and names the reason, and the weights land in the model folder only when they are complete. The panel shows an update while it installs — a disabled **Update** button counting "Updating… mm:ss" — and an install interrupted last time is named at the next start. See [What's new](#whats-new-in-0514).
+> **VibeForma 0.5.15** names the active model right in the settings header — `GigaAM 4 · RNNT` or `GigaAM 4 · CTC` on GigaAM, `Whisper · Large 3 Turbo` and the rest of the catalog on Whisper, a local folder by its own name — and follows a switch made in the window or in the tray. The setup wizard now says where GigaAM lives: it ships with the app, downloads its weights on the first enable and is switched on in Settings › Model & language. A model revision update shows its progress, too: the **Update** button goes dark and reads "Updating…" while the weights download, and the status names the download instead of a busy service. See [What's new](#whats-new-in-0515).
 
 ## What is VibeForma
 
@@ -57,6 +57,12 @@ The same engine also transcribes audio and video files, including whole folders,
 | Integrations | CLI, MCP server for AI agents, local HTTP API on `127.0.0.1`, OpenAI-compatible endpoint, job API, stdin hook |
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
+
+## What's new in 0.5.15
+
+- **The settings header names the active model.** Right after the title and the version, the header reads `GigaAM 4 · RNNT` or `GigaAM 4 · CTC` when dictation runs on GigaAM, `Whisper · Large 3 Turbo`, `Whisper · Large 3`, `Whisper · Medium` or `Whisper · Small` on Whisper, and a local model folder by its own name. The name comes from the live config, so it follows a switch made in the window or in the tray and never claims a model the loader has not switched to yet; the CUDA · language fact stays on the right.
+- **The installer names GigaAM.** The setup wizard now says under the Whisper model list that the GigaAM engine is installed with the app, that its weights are downloaded on the first enable and that it is switched on in Settings › Model & language; the console fallback prints the same line. The wizard still asks only for a Whisper model, because the weights are not part of the install.
+- **The model update button shows its progress.** While a Whisper revision downloads, both **Update** and **Not now** are disabled and the Update button reads "Updating…"; the status line says the model update is downloading instead of calling the service busy, and a click during the download starts nothing. After a success the offer disappears; after a failure the button returns and the status names the reason, with the previous model kept.
 
 ## What's new in 0.5.14
 

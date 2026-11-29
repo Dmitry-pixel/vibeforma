@@ -319,6 +319,63 @@ def test_the_gigaam_engine_shows_its_own_weights_row(model_tab):
     assert host.gigaam_box.winfo_manager() == ""
 
 
+# -- the revision proposal while it downloads (card-422) ---------------------
+def _offer(host, model, state):
+    host.svc.pending_model_update = {model: {}} if model else {}
+    host.svc.model_update_state = state
+    host._refresh_model_update()
+
+
+def test_a_fresh_revision_keeps_the_button_live(model_tab):
+    host = model_tab
+    _offer(host, "small", "found")
+    assert host.model_update_button.cget("state") == "normal"
+    assert host.model_update_button.cget("text") == host.tr("model.update_now")
+    assert host.model_decline_button.cget("state") == "normal"
+
+
+def test_a_running_update_disables_the_buttons_and_says_so(model_tab):
+    host = model_tab
+    _offer(host, "small", "updating")
+    assert host.model_update_button.cget("state") == "disabled"
+    assert host.model_update_button.cget("text") == "Updating\u2026"
+    assert host.model_decline_button.cget("state") == "disabled"
+    status = host.model_update_status.cget("text")
+    assert status == host.tr("model.update_downloading")
+    assert "service is busy" not in status
+
+
+def test_a_finished_update_clears_the_offer_and_the_label(model_tab):
+    host = model_tab
+    _offer(host, "", "done")
+    assert host.model_update_label.cget("text") == ""
+    assert host.model_update_button.cget("state") == "disabled"
+    assert host.model_decline_button.cget("state") == "disabled"
+    assert (host.model_update_status.cget("text")
+            == host.tr("model.update_done"))
+
+
+def test_a_failed_update_brings_the_button_back(model_tab):
+    host = model_tab
+    _offer(host, "small", "error")
+    assert host.model_update_button.cget("state") == "normal"
+    assert host.model_update_button.cget("text") == "Update"
+    assert (host.model_update_status.cget("text")
+            == host.tr("model.update_failed"))
+
+
+def test_a_programmatic_update_click_is_ignored_while_downloading(model_tab):
+    host = model_tab
+    calls = []
+    host.svc.apply_pending_model_update = lambda model: calls.append(model) or True
+    _offer(host, "small", "updating")
+    host._update_model_now()
+    assert calls == []
+    _offer(host, "small", "found")
+    host._update_model_now()
+    assert calls == ["small"]
+
+
 def test_a_failed_switch_puts_the_field_back_and_names_the_reason(tk_root):
     cfg = _model_cfg()
     cfg["model"] = "small"

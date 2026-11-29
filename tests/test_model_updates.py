@@ -47,6 +47,7 @@ UPDATE_KEYS = (
     "model.update_g",
     "model.update_found",
     "model.update_now",
+    "model.updating",
     "model.update_later",
     "model.update_check",
     "model.update_checking",
@@ -707,6 +708,8 @@ def test_the_settings_tab_carries_the_update_controls():
                  "model.update_check", "self.model_update_button",
                  "self.model_check_button", "self._refresh_model_update"):
         assert name in block, name
+    # Card-422: the button text follows the service state.
+    assert "model.updating" in _method(text, "_refresh_model_update")
 
 
 def test_the_startup_and_service_carry_the_model_update_wiring():

@@ -128,6 +128,10 @@ INSTALLER_TEXTS = {
         "hint": ("It downloads once and runs locally; "
                  "you can switch models later in Settings."),
         "cpu_hint": " No CUDA found - the small model is preselected for CPU.",
+        "gigaam_line": ("The GigaAM engine (v4_rnnt - more accurate, v4_ctc - "
+                        "faster; Russian and English) is installed with the "
+                        "app, its weights download on the first enable; "
+                        "switch it on in Settings \u203a Model & language."),
         "language_label": "Recognition language:",
         "language_hint": ("The model recognizes exactly this language; "
                           "you can switch it later in the tray or Settings."),
@@ -147,6 +151,10 @@ INSTALLER_TEXTS = {
         "hint": ("Она скачается один раз и работает локально; "
                  "модель можно сменить позже в настройках."),
         "cpu_hint": " CUDA не найдена - для процессора выбрана модель small.",
+        "gigaam_line": ("Движок GigaAM (v4_rnnt — точнее, v4_ctc — быстрее; "
+                        "русский и английский) ставится вместе с программой, "
+                        "веса скачиваются при первом включении; включается в "
+                        "настройках \u203a «Модель и язык»."),
         "language_label": "Язык распознавания:",
         "language_hint": ("Модель распознаёт ровно этот язык; "
                           "его можно сменить позже в трее или настройках."),
@@ -253,6 +261,10 @@ def choose_setup(log=None, device="cuda", language="en"):
             tk.Label(row, text=model_description(name, ui), font=("Segoe UI", 8),
                      fg="#7A8290", bg="#16181D", wraplength=370,
                      justify="left").pack(fill="x", padx=(26, 0))
+        tk.Label(root, text=installer_text(ui, "gigaam_line"),
+                 font=("Segoe UI", 9), fg="#7A8290", bg="#16181D",
+                 wraplength=370, justify="left").pack(fill="x", padx=16,
+                                                      pady=(8, 0))
         codes = supported_languages() or (language,)
         lang_var = tk.StringVar(value=language)
         lang_row = tk.Frame(root, bg="#16181D")
@@ -294,6 +306,7 @@ def choose_setup(log=None, device="cuda", language="en"):
     for i, name in enumerate(MODELS, 1):
         write(f"  {i}. {name:<16} ~{MODEL_GB[name]:.1f} GB   "
               f"{model_description(name, ui)}")
+    write(installer_text(ui, "gigaam_line"))
     raw = input(installer_text(ui, "console_number", n=len(MODELS),
                                default=default)).strip()
     model = MODELS[int(raw) - 1] if raw.isdigit() and 1 <= int(raw) <= len(MODELS) else default

@@ -155,6 +155,37 @@ def accel_label(cuda, compute_type):
     return f"{device} {kind}" if kind else device
 
 
+GIGAAM_HEADER_NAMES = {
+    "v4_rnnt": "GigaAM 4 \u00b7 RNNT",
+    "v4_ctc": "GigaAM 4 \u00b7 CTC",
+}
+WHISPER_HEADER_NAMES = {
+    "large-v3-turbo": "Whisper \u00b7 Large 3 Turbo",
+    "large-v3": "Whisper \u00b7 Large 3",
+    "medium": "Whisper \u00b7 Medium",
+    "small": "Whisper \u00b7 Small",
+}
+
+
+def header_model_name(cfg):
+    """The active model in human words for the header (card-414).
+
+    GigaAM names its checkpoint, Whisper its catalog entry; a local folder or
+    a repo id shows its own last segment, since the catalog has no blurb for
+    it. An unknown engine takes the Whisper branch, exactly as
+    ``engine_catalog`` falls back to Whisper for every id it does not know.
+    """
+    cfg = cfg or {}
+    engine = str(cfg.get("engine") or "").strip().lower()
+    if engine == engine_catalog.GIGAAM:
+        name = str(cfg.get("gigaam_model") or "").strip()
+        return GIGAAM_HEADER_NAMES.get(name, "GigaAM 4")
+    name = str(cfg.get("model") or "").strip() or DEFAULT_MODEL
+    if name in WHISPER_HEADER_NAMES:
+        return WHISPER_HEADER_NAMES[name]
+    return name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or name
+
+
 def model_on_disk(name, engine=None):
     """Whether the engine's files for this model are on disk already (card-407).
 
@@ -486,6 +517,10 @@ class SettingsWindow:
         tk.Label(head, text=VERSION, font=("Segoe UI", 8), fg=DIM,
                  bg=FIELD_BG, padx=self._px(6), pady=self._px(1)).pack(
                      side="left")
+        self.header_model = tk.Label(
+            head, text=header_model_name(self.cfg), font=("Segoe UI", 10),
+            fg=FG, bg=BG)
+        self.header_model.pack(side="left", padx=(self._px(10), 0))
         device = accel_label(cuda_available(), self.cfg.get("compute_type"))
         lang = LANG_NAMES.get(str(self.cfg.get("language", "en")),
                               str(self.cfg.get("language", "en")))
@@ -496,6 +531,20 @@ class SettingsWindow:
         dot.create_oval(self._px(1), self._px(1), self._px(9),
                         self._px(9), fill="#3FA34D", outline="")
         dot.pack(side="right", padx=(0, self._px(8)))
+
+    def _refresh_header_model(self):
+        """Keep the header's model name true to the live config (card-414).
+
+        The config dict is shared with the service and written only after a
+        switch succeeded, so reading it here makes the header honest during
+        a load and after a tray switch; the text is set only when it changed.
+        """
+        label = getattr(self, "header_model", None)
+        if label is None:
+            return
+        text = header_model_name(self.cfg)
+        if str(label.cget("text")) != text:
+            label.configure(text=text)
 
     def _build_search(self):
         row = self._search_row = tk.Frame(self.win, bg=BG)
@@ -1354,6 +1403,7 @@ class SettingsWindow:
             if not self.win.winfo_exists():
                 return
             self._refresh_dictation_rows()
+            self._refresh_header_model()
         except tk.TclError:
             return
         self.win.after(600, self._poll_dictation_rows)
@@ -1406,10 +1456,14 @@ class SettingsWindow:
         offers = getattr(svc, "pending_model_update", None) or {}
         state = str(getattr(svc, "model_update_state", "idle") or "idle")
         model = next(iter(offers), "")
+        updating = state == "updating"
         self.model_update_label.configure(
             text=self.tr("model.update_found", model=model) if model else "")
-        flag = "normal" if model else "disabled"
-        self.model_update_button.configure(state=flag)
+        flag = "disabled" if updating or not model else "normal"
+        self.model_update_button.configure(
+            state=flag,
+            text=self.tr("model.updating") if updating
+            else self.tr("model.update_now"))
         self.model_decline_button.configure(state=flag)
         status_key = {
             "checking": "model.update_checking",
@@ -1434,6 +1488,9 @@ class SettingsWindow:
         model = self._model_update_offer()
         svc = getattr(self, "svc", None)
         if not model or svc is None:
+            return
+        state = str(getattr(svc, "model_update_state", "idle") or "idle")
+        if state == "updating":
             return
         ok = False
         try:
