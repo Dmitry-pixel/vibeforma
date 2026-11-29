@@ -32,6 +32,9 @@ markers = [
 
 [tool.coverage.run]
 source = ["app"]
+# app/gigaam is the vendored upstream package (MIT, card-398): it ships
+# verbatim and its tests live upstream, so it stays out of our gate.
+omit = ["app/gigaam/*"]
 
 [tool.coverage.report]
 skip_empty = true
