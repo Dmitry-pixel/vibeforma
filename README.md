@@ -32,7 +32,7 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.16** puts the active model in a framed plate in the middle of the settings header — a larger bold name with a second line that says which device the engine really uses and which language is pinned: `CPU · Russian` on GigaAM, `CUDA float16 · Russian` on Whisper. The device line asks the runtime that actually computes (torch for GigaAM, CTranslate2 for Whisper), so it no longer hides a GPU Whisper behind a CPU-only torch build. The update check shows its work, too: a spinning arc and the elapsed time while it checks or downloads, and "Downloading…" on the button; the panel's update chip stays readable at any HUD transparency. See [What's new](#whats-new-in-0516).
+> **VibeForma 0.5.17** keeps short dictations short. GigaAM runs on the CPU in the shipped install, and torch's 24 worker threads used to collapse whenever other work shared the CPU: a 12.5 s take that answered in 1.5 s on an idle machine took 11–17 s with eight cores busy and burned 61–98 CPU-seconds. Four threads answer it in about 2 s under that load for 6 CPU-s. A live preview no longer queues ahead of the final pass either — when the model is busy, the preview yields. See [What's new](#whats-new-in-0517).
 
 ## What is VibeForma
 
@@ -57,6 +57,11 @@ Whisper also transcribes audio and video files, including whole folders, into TX
 | Integrations | CLI, MCP server for AI agents, local HTTP API on `127.0.0.1`, OpenAI-compatible endpoint, job API, stdin hook |
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
+
+## What's new in 0.5.17
+
+- **A short take stays short, even when the machine is busy.** GigaAM on the CPU now runs four torch threads instead of half the logical core count, and one inter-op thread. Under eight busy cores a 12.5 s take answers in about 2 s instead of 11–17 s, and burns 6 CPU-seconds instead of 61–98; on an idle machine the change costs about a tenth of a second.
+- **The preview yields to the final.** A live partial is only the panel's preview; when the model is taken by the final pass or a chunk, it is dropped and the next tick tries again, so a preview can never queue in front of the text the person is waiting for.
 
 ## What's new in 0.5.16
 

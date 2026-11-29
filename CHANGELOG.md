@@ -1,3 +1,18 @@
+## 0.5.17 — 2026-11-29
+
+### Fixed
+- **Short dictations no longer sit at "Recognizing…" for a minute.**
+  GigaAM runs on the CPU in the shipped install, and torch started half as
+  many worker threads as the machine has logical cores — 24 on a 32-core
+  machine. While other work shared the CPU those threads spent more time
+  synchronizing than computing: a 12.5 s take that decoded in 1.5 s on an
+  idle machine took 11-17 s with eight cores busy and burned 61-98
+  CPU-seconds. Four threads answer the same take in about 2 s under that
+  load for 6 CPU-s, and cost about a tenth of a second more when the
+  machine is idle. The live preview no longer queues ahead of the final
+  pass either: when the model is busy with a pass that matters, the preview
+  yields instead of waiting, so it cannot add its own delay to the take.
+
 ## 0.5.16 — 2026-11-29
 
 ### Added
