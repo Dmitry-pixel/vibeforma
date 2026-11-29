@@ -104,10 +104,11 @@ def _clear_root(root):
 
 
 def _header_host(root, cfg, monkeypatch):
-    """The header alone on a bare root; the CUDA probe never loads torch."""
+    """The header alone on a bare root; the CUDA probes never load a runtime."""
     i18n, settings_window, _catalog = _lazy_modules()
     pytest.importorskip("tkinter")
     monkeypatch.setattr(settings_window, "cuda_available", lambda: False)
+    monkeypatch.setattr(settings_window, "whisper_cuda_devices", lambda: 1)
 
     class Host(settings_window.SettingsWindow):
         def __init__(self):
@@ -122,8 +123,8 @@ def _header_host(root, cfg, monkeypatch):
 
 def _cfg(**over):
     cfg = {"locale": "en", "engine": "whisper", "model": "large-v3-turbo",
-           "gigaam_model": "v4_rnnt", "compute_type": "float16",
-           "language": "en"}
+           "gigaam_model": "v4_rnnt", "device": "cuda",
+           "compute_type": "float16", "language": "en"}
     cfg.update(over)
     return cfg
 
@@ -177,6 +178,39 @@ def test_switching_the_whisper_model_updates_the_header(whisper_header):
     cfg["model"] = "small"
     host._refresh_header_model()
     assert host.header_model.cget("text") == "Whisper \u00b7 Small"
+
+
+# -- the pill: big model name, truthful device line --------------------------
+def test_the_model_name_is_large_and_bold(whisper_header):
+    host, _cfg_used = whisper_header
+    font = str(host.header_model.cget("font"))
+    assert "13" in font and "bold" in font
+
+
+def test_the_device_line_is_smaller_than_the_name(whisper_header):
+    host, _cfg_used = whisper_header
+    assert str(host.header_fact.cget("font")).endswith(" 9")
+    assert str(host.header_model.cget("font")) != str(host.header_fact.cget("font"))
+
+
+def test_whisper_reads_the_ctranslate2_device(whisper_header):
+    host, _cfg_used = whisper_header
+    assert host.header_fact.cget("text") == "CUDA float16  \u00b7  English"
+
+
+def test_gigaam_reads_the_cpu_torch_build(gigaam_header):
+    host, _cfg_used = gigaam_header
+    assert host.header_fact.cget("text") == "CPU  \u00b7  English"
+
+
+def test_switching_the_engine_updates_the_device_line(whisper_header):
+    host, cfg = whisper_header
+    cfg.update(engine="gigaam", gigaam_model="v4_ctc")
+    host._refresh_header_model()
+    assert host.header_fact.cget("text") == "CPU  \u00b7  English"
+    cfg["engine"] = "whisper"
+    host._refresh_header_model()
+    assert host.header_fact.cget("text") == "CUDA float16  \u00b7  English"
 
 
 def test_the_header_survives_a_narrow_window(tk_root, monkeypatch):

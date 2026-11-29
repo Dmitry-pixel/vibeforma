@@ -121,6 +121,7 @@
   "updates.download": "Загрузить",
   "updates.later": "Позже",
   "updates.applying": "Загружаю и устанавливаю {tag}…",
+  "updates.applying_button": "Загружаю…",
   "updates.failed": "Не удалось проверить обновления",
   "updates.install_failed": "Не удалось установить {tag}",
   "updates.installed_no_restart": "{tag} установлено, но не перезапустилось — запустите вручную",

@@ -24,6 +24,7 @@ class _FakeService:
     def __init__(self, state="idle", tag=""):
         self.update_check_state = state
         self.update_check_tag = tag
+        self.live = {}
         self.calls = []
 
     def check_updates_now(self):
@@ -170,6 +171,52 @@ def test_applying_disables_the_button(panel):
     assert control.status.cget("text") == "updates.applying v0.4.3"
     assert str(control.button.cget("state")) == "disabled"
     assert control.download.winfo_manager() == ""
+
+
+# -- the running row: a spinner and the install clock ------------------------
+def test_a_checking_row_spins(panel):
+    root, svc, control = panel
+    svc.update_check_state = "checking"
+    control.refresh()
+    root.update_idletasks()
+    assert control.spinner.winfo_manager() == "pack"
+    svc.update_check_state = "latest"
+    svc.update_check_tag = "0.4.2"
+    control.refresh()
+    root.update_idletasks()
+    assert control.spinner.winfo_manager() == ""
+    assert control._spinning is False
+
+
+def test_applying_names_the_download_and_spins(panel):
+    _root_, svc, control = panel
+    svc.update_check_state = "applying"
+    svc.update_check_tag = "v0.4.3"
+    control.refresh()
+    assert control.button.cget("text") == "updates.applying_button"
+    assert control.spinner.winfo_manager() == "pack"
+
+
+def test_applying_counts_the_clock_from_the_published_stamp(panel):
+    import time
+
+    _root_, svc, control = panel
+    svc.update_check_state = "applying"
+    svc.update_check_tag = "v0.4.3"
+    svc.live["update_started"] = time.monotonic() - 65
+    control.refresh()
+    text = control.status.cget("text")
+    assert text.startswith("updates.applying v0.4.3")
+    assert text.endswith("01:05")
+
+
+def test_format_elapsed_reads_minutes_and_hours():
+    import update_control
+
+    assert update_control.format_elapsed(0) == "00:00"
+    assert update_control.format_elapsed(65) == "01:05"
+    assert update_control.format_elapsed(3661) == "1:01:01"
+    assert update_control.format_elapsed(-5) == "00:00"
 
 
 def test_error_and_install_failed_are_shown(panel):

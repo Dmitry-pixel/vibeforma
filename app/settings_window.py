@@ -59,6 +59,13 @@ SIDE_BG = "#121419"
 LINE = "#242830"
 ACCENT = "#2E86DE"
 ACCENT_DARK = "#1B2532"
+# The active model sits in a pill in the middle of the header: one big line
+# for the engine and its model, one small line for the device and language.
+HEADER_MODEL_FONT = ("Segoe UI", 13, "bold")
+HEADER_FACT_FONT = ("Segoe UI", 9)
+PILL_BG = ACCENT_DARK
+PILL_FG = "#FFFFFF"
+PILL_FACT_FG = "#9CC4F0"
 
 
 def history_row(record):
@@ -143,16 +150,47 @@ def cuda_available():
     return False
 
 
-def accel_label(cuda, compute_type):
-    """The header's acceleration fact: CUDA only when torch sees it (card-407).
+def whisper_cuda_devices():
+    """How many CUDA devices CTranslate2 sees -- the runtime Whisper uses.
 
-    A config that asks for cuda on a cpu-only torch used to print CUDA while
-    the engine ran on the CPU. The compute type is shown exactly as the
-    config holds it: the header never rewrites what the loader will ask for.
+    Whisper does not run on torch: faster-whisper loads its model through
+    CTranslate2, whose CUDA support is independent of the torch build. The
+    header must ask that runtime, not torch, what Whisper will use.
     """
-    kind = str(compute_type or "").strip()
-    device = "CUDA" if cuda else "CPU"
-    return f"{device} {kind}" if kind else device
+    with contextlib.suppress(Exception):
+        import ctranslate2
+        return int(ctranslate2.get_cuda_device_count())
+    return 0
+
+
+# CTranslate2's CPU kernels cover these; float16 and bfloat16 are GPU-only,
+# so a CPU line never claims one of them.
+CPU_COMPUTE_TYPES = frozenset({"float32", "int8", "int16", "int8_float32"})
+
+
+def engine_accel_label(cfg, torch_cuda=None, cuda_devices=None):
+    """The device the active engine really uses, in the header's words.
+
+    GigaAM runs on the torch build the installer ships (a CPU build today);
+    Whisper runs on CTranslate2, which may see CUDA even when torch cannot.
+    A config that asks for cuda where the runtime has no device is printed
+    as the CPU it will use, never as the wish (card-426).
+    """
+    cfg = cfg or {}
+    engine = str(cfg.get("engine") or "").strip().lower()
+    if engine == engine_catalog.GIGAAM:
+        if torch_cuda is None:
+            torch_cuda = cuda_available()
+        return "CUDA" if torch_cuda else "CPU"
+    if cuda_devices is None:
+        cuda_devices = whisper_cuda_devices()
+    wanted = str(cfg.get("device") or "").strip().lower()
+    kind = str(cfg.get("compute_type") or "").strip()
+    if wanted == "cuda" and cuda_devices > 0:
+        return f"CUDA {kind}" if kind else "CUDA"
+    if kind in CPU_COMPUTE_TYPES:
+        return f"CPU {kind}"
+    return "CPU"
 
 
 GIGAAM_HEADER_NAMES = {
@@ -429,9 +467,10 @@ class SettingsWindow:
         self._build_header()
         self._build_search()
         self.update_control = update_control.UpdateControl(
-            self._header, svc=self.svc, tr=self.tr, px=self._px,
+            self._header_right, svc=self.svc, tr=self.tr, px=self._px,
             version=VERSION, bg=BG, fg=FG, dim=DIM, field_bg=FIELD_BG,
-            accent=ACCENT, before=self._search_row)
+            accent=ACCENT, before=self._search_row,
+            row_parent=self.win)
         frames = self._create_panes()
         self._build_record_tab(frames["record"])
         self._build_keys_tab(frames["keys"])
@@ -504,40 +543,59 @@ class SettingsWindow:
     def _build_header(self):
         head = self._header = tk.Frame(self.win, bg=BG)
         head.pack(fill="x", padx=self._px(18), pady=(self._px(12), 0))
-        logo = tk.Canvas(head, width=self._px(24), height=self._px(24),
+        # Three columns with equal side weights: the model pill stays in the
+        # true middle whatever the width of the left and right clusters.
+        head.columnconfigure(0, weight=1, uniform="sides")
+        head.columnconfigure(2, weight=1, uniform="sides")
+        left = tk.Frame(head, bg=BG)
+        left.grid(row=0, column=0, sticky="w")
+        logo = tk.Canvas(left, width=self._px(24), height=self._px(24),
                          bg=BG, highlightthickness=0)
         logo.create_oval(0, 0, self._px(24), self._px(24),
                          fill=ACCENT, outline="")
         logo.create_text(self._px(12), self._px(12), text="V",
                          fill="white", font=("Segoe UI", 9, "bold"))
         logo.pack(side="left")
-        tk.Label(head, text=self.tr("settings.header"),
+        tk.Label(left, text=self.tr("settings.header"),
                  font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
                      side="left", padx=(self._px(10), self._px(8)))
-        tk.Label(head, text=VERSION, font=("Segoe UI", 8), fg=DIM,
+        tk.Label(left, text=VERSION, font=("Segoe UI", 8), fg=DIM,
                  bg=FIELD_BG, padx=self._px(6), pady=self._px(1)).pack(
                      side="left")
+        pill = tk.Frame(head, bg=PILL_BG, highlightbackground=ACCENT,
+                        highlightthickness=self._px(1))
+        pill.grid(row=0, column=1, padx=self._px(10))
         self.header_model = tk.Label(
-            head, text=header_model_name(self.cfg), font=("Segoe UI", 10),
-            fg=FG, bg=BG)
-        self.header_model.pack(side="left", padx=(self._px(10), 0))
-        device = accel_label(cuda_available(), self.cfg.get("compute_type"))
-        lang = LANG_NAMES.get(str(self.cfg.get("language", "en")),
-                              str(self.cfg.get("language", "en")))
-        tk.Label(head, text=f"{device}  ·  {lang}", font=("Segoe UI", 9),
-                 fg=DIM, bg=BG).pack(side="right")
-        dot = tk.Canvas(head, width=self._px(10), height=self._px(10),
+            pill, text=header_model_name(self.cfg), font=HEADER_MODEL_FONT,
+            fg=PILL_FG, bg=PILL_BG)
+        self.header_model.pack(padx=self._px(16), pady=(self._px(4), 0))
+        self._header_engine = str(self.cfg.get("engine") or "")
+        self._header_device = engine_accel_label(self.cfg)
+        self.header_fact = tk.Label(
+            pill, text=self._header_fact_text(), font=HEADER_FACT_FONT,
+            fg=PILL_FACT_FG, bg=PILL_BG)
+        self.header_fact.pack(padx=self._px(16), pady=(0, self._px(4)))
+        right = self._header_right = tk.Frame(head, bg=BG)
+        right.grid(row=0, column=2, sticky="e")
+        dot = tk.Canvas(right, width=self._px(10), height=self._px(10),
                         bg=BG, highlightthickness=0)
         dot.create_oval(self._px(1), self._px(1), self._px(9),
                         self._px(9), fill="#3FA34D", outline="")
-        dot.pack(side="right", padx=(0, self._px(8)))
+        dot.pack(side="right", padx=(self._px(8), 0))
+
+    def _header_fact_text(self):
+        """The pill's second line: the device the engine really uses + language."""
+        lang = LANG_NAMES.get(str(self.cfg.get("language", "en")),
+                              str(self.cfg.get("language", "en")))
+        return f"{getattr(self, '_header_device', '')}  ·  {lang}"
 
     def _refresh_header_model(self):
-        """Keep the header's model name true to the live config (card-414).
+        """Keep the header's model and its device true to the live config.
 
         The config dict is shared with the service and written only after a
         switch succeeded, so reading it here makes the header honest during
-        a load and after a tray switch; the text is set only when it changed.
+        a load and after a tray switch; the lines are set only when changed
+        (card-414, card-426).
         """
         label = getattr(self, "header_model", None)
         if label is None:
@@ -545,6 +603,16 @@ class SettingsWindow:
         text = header_model_name(self.cfg)
         if str(label.cget("text")) != text:
             label.configure(text=text)
+        fact = getattr(self, "header_fact", None)
+        if fact is None:
+            return
+        engine = str(self.cfg.get("engine") or "")
+        if engine != getattr(self, "_header_engine", ""):
+            self._header_engine = engine
+            self._header_device = engine_accel_label(self.cfg)
+        line = self._header_fact_text()
+        if str(fact.cget("text")) != line:
+            fact.configure(text=line)
 
     def _build_search(self):
         row = self._search_row = tk.Frame(self.win, bg=BG)

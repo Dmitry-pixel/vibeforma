@@ -25,28 +25,64 @@ def _lazy_modules():
 
 
 # -- the acceleration line ---------------------------------------------------
-def test_accel_label_says_cuda_when_torch_sees_it():
+def test_gigaam_reads_the_cpu_torch_build():
     _i18n, settings_window, _catalog = _lazy_modules()
-    assert settings_window.accel_label(True, "float16") == "CUDA float16"
+    cfg = {"engine": "gigaam", "device": "cuda", "compute_type": "float16"}
+    assert settings_window.engine_accel_label(
+        cfg, torch_cuda=False, cuda_devices=1) == "CPU"
 
 
-def test_accel_label_says_cpu_when_torch_has_no_cuda():
+def test_gigaam_on_a_cuda_torch_reads_cuda():
     _i18n, settings_window, _catalog = _lazy_modules()
-    assert settings_window.accel_label(False, "float16") == "CPU float16"
+    assert settings_window.engine_accel_label(
+        {"engine": "gigaam"}, torch_cuda=True, cuda_devices=0) == "CUDA"
 
 
-def test_accel_label_keeps_the_configured_compute_type():
+def test_whisper_reads_the_ctranslate2_device():
     _i18n, settings_window, _catalog = _lazy_modules()
-    assert settings_window.accel_label(False, "int8_float16") == (
-        "CPU int8_float16")
+    cfg = {"engine": "whisper", "device": "cuda", "compute_type": "float16"}
+    assert settings_window.engine_accel_label(
+        cfg, torch_cuda=False, cuda_devices=1) == "CUDA float16"
+
+
+def test_a_stale_cuda_config_reads_as_the_cpu_it_will_use():
+    _i18n, settings_window, _catalog = _lazy_modules()
+    cfg = {"engine": "whisper", "device": "cuda", "compute_type": "float16"}
+    assert settings_window.engine_accel_label(
+        cfg, torch_cuda=False, cuda_devices=0) == "CPU"
+
+
+def test_a_cpu_compute_type_is_named():
+    _i18n, settings_window, _catalog = _lazy_modules()
+    cfg = {"engine": "whisper", "device": "cpu", "compute_type": "int8"}
+    assert settings_window.engine_accel_label(
+        cfg, torch_cuda=False, cuda_devices=0) == "CPU int8"
+
+
+def test_a_gpu_only_compute_type_is_never_claimed_on_cpu():
+    _i18n, settings_window, _catalog = _lazy_modules()
+    cfg = {"engine": "whisper", "device": "cpu", "compute_type": "float16"}
+    assert settings_window.engine_accel_label(
+        cfg, torch_cuda=False, cuda_devices=0) == "CPU"
 
 
 def test_cuda_probe_is_false_without_torch(monkeypatch):
     _i18n, settings_window, _catalog = _lazy_modules()
     monkeypatch.setitem(sys.modules, "torch", None)
     assert settings_window.cuda_available() is False
-    assert settings_window.accel_label(
-        settings_window.cuda_available(), "float16") == "CPU float16"
+
+
+def test_whisper_cuda_probe_reads_ctranslate2(monkeypatch):
+    _i18n, settings_window, _catalog = _lazy_modules()
+    fake = types.SimpleNamespace(get_cuda_device_count=lambda: 2)
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake)
+    assert settings_window.whisper_cuda_devices() == 2
+
+
+def test_whisper_cuda_probe_is_zero_without_the_runtime(monkeypatch):
+    _i18n, settings_window, _catalog = _lazy_modules()
+    monkeypatch.setitem(sys.modules, "ctranslate2", None)
+    assert settings_window.whisper_cuda_devices() == 0
 
 
 def test_cuda_probe_follows_torch(monkeypatch):

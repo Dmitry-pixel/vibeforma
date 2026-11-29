@@ -121,6 +121,7 @@
   "updates.download": "Download",
   "updates.later": "Later",
   "updates.applying": "Downloading and installing {tag}…",
+  "updates.applying_button": "Downloading…",
   "updates.failed": "Could not check for updates",
   "updates.install_failed": "Could not install {tag}",
   "updates.installed_no_restart": "Installed {tag}, but the app did not restart — start it manually",
