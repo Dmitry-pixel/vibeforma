@@ -34,6 +34,12 @@ BG = "#16181D"
 FG = "#D5D9E0"
 DIM = "#7A8290"
 ACCENT = "#2E86DE"
+# The header update button is a disabled label while an install runs, and a
+# disabled Tk label falls back to the system grey -- nearly invisible on the
+# accent once a low hud_alpha makes it pale. The running chip therefore
+# takes the panel ground with white text; the offered button keeps the fill.
+UPD_FG = "#FFFFFF"
+UPD_RUNNING_BG = BG
 # The live-text field is dark, and Tk draws its caret in the system colour
 # (black) unless told otherwise: a black caret on this field cannot be seen.
 # The caret takes the text colour and two pixels; the selection takes a
@@ -355,6 +361,27 @@ def timer_view(st, now=None) -> dict:
             "limited": True, "remaining": remaining, "limit": limit}
 
 
+def update_button_style() -> dict:
+    """Creation options of the header update button.
+
+    ``disabledforeground`` is set explicitly: left unset, Tk paints a
+    disabled label in the system grey, which all but disappears on the
+    translucent accent at a low ``hud_alpha`` (card-425).
+    """
+    return {"fg": UPD_FG, "bg": ACCENT, "disabledforeground": UPD_FG}
+
+
+def update_button_paint(state) -> tuple:
+    """The button's (bg, fg, cursor) in its two lives.
+
+    While an install runs the disabled chip reads as the panel's dark
+    ground with white text; the offered update keeps the accent fill.
+    """
+    if state == "disabled":
+        return UPD_RUNNING_BG, UPD_FG, "arrow"
+    return ACCENT, UPD_FG, "hand2"
+
+
 def update_view(st, now=None) -> dict:
     """The running install's clock; no Tk, no locale, no clock unless given.
 
@@ -499,8 +526,8 @@ class Hud:
         self.prev_hist.bind("<Button-1>", lambda e: self._browse_history(-1))
         # shown only while a newer release is pending; packed in _tick
         self.upd = tk.Label(top, text="", font=("Segoe UI", 9, "bold"),
-                            fg="#FFFFFF", bg=ACCENT, cursor="hand2",
-                            padx=px(10), pady=px(2))
+                            cursor="hand2", padx=px(10), pady=px(2),
+                            **update_button_style())
         self.upd.bind("<Button-1>", lambda e: self._on_update())
         # the status label takes what is left, so the buttons never clip
         self.lbl.pack(side="left")
@@ -721,18 +748,22 @@ class Hud:
         if install["visible"]:
             text = self.svc.tr("hud.updating", t=install["text"]).strip()
             state = "disabled" if install["disabled"] else "normal"
+            bg, _fg, cursor = update_button_paint(state)
             if str(self.upd.cget("state")) != state:
-                self.upd.configure(state=state,
-                                   cursor="arrow" if state == "disabled"
-                                   else "hand2")
+                self.upd.configure(state=state, cursor=cursor)
+            if str(self.upd.cget("bg")) != bg:
+                self.upd.configure(bg=bg)
             if str(self.upd.cget("text")) != text:
                 self.upd.configure(text=text)
             if not self.upd.winfo_ismapped():
                 self.upd.pack(side="right", padx=(0, self._px(6)),
                               before=self.lbl)
             return
+        _bg, _fg, cursor = update_button_paint("normal")
         if str(self.upd.cget("state")) != "normal":
-            self.upd.configure(state="normal", cursor="hand2")
+            self.upd.configure(state="normal", cursor=cursor)
+        if str(self.upd.cget("bg")) != ACCENT:
+            self.upd.configure(bg=ACCENT)
         if rel:
             text = self.svc.tr("hud.update_to")
             if str(self.upd.cget("text")) != text:

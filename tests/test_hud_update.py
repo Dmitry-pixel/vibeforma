@@ -75,6 +75,54 @@ def test_an_install_that_ended_puts_the_stamp_back_to_zero():
     assert view["text"] == ""
 
 
+# -- the running chip's paint --------------------------------------------
+def test_the_disabled_text_is_explicitly_white():
+    # Left unset, Tk paints a disabled label in the system grey (#999999 on
+    # Windows), which all but vanishes on the pale translucent accent.
+    style = hud.update_button_style()
+    assert style["disabledforeground"] == "#FFFFFF"
+    assert style["fg"] == "#FFFFFF"
+    assert style["bg"] == hud.ACCENT
+
+
+def test_the_running_chip_reads_white_on_the_panel_ground():
+    bg, fg, cursor = hud.update_button_paint("disabled")
+    assert bg == hud.BG and bg != hud.ACCENT
+    assert fg == "#FFFFFF" and cursor == "arrow"
+
+
+def test_the_offered_button_keeps_the_accent():
+    bg, fg, cursor = hud.update_button_paint("normal")
+    assert bg == hud.ACCENT and fg == "#FFFFFF" and cursor == "hand2"
+
+
+def _linear(channel):
+    c = channel / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _luminance(rgb):
+    r, g, b = (_linear(v) for v in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _over_white(hex_color, alpha):
+    rgb = tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return tuple(alpha * v + (1.0 - alpha) * 255.0 for v in rgb)
+
+
+def test_the_running_chip_stays_readable_at_low_alpha():
+    # hud_alpha 0.7 over a white window: the panel ground lightens to about
+    # (91, 93, 96); white text keeps a contrast well above 4.5:1. The accent
+    # under the same alpha would read at about 2.5:1 -- the reported defect.
+    ground = _over_white(hud.UPD_RUNNING_BG, 0.7)
+    accent = _over_white(hud.ACCENT, 0.7)
+    white = 1.05 / (_luminance(ground) + 0.05)
+    pale = 1.05 / (_luminance(accent) + 0.05)
+    assert white >= 4.5
+    assert pale < 3.0
+
+
 # -- the bootstrap argv ---------------------------------------------------
 def test_the_model_name_travels_through_the_environment():
     cmd = updater.github_install_command(model="large-v3-turbo")
