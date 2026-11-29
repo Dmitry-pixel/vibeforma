@@ -42,6 +42,13 @@ SAMPLE_RATE = 16000
 # into windows here and the texts are joined (the same bound as the
 # package's LONGFORM_THRESHOLD).
 MAX_WINDOW_SAMPLES = 30 * SAMPLE_RATE
+# Torch's own default is half the logical CPUs (24 on a 32-core machine).
+# That many threads thrashes on this model's short windows as soon as any
+# other work shares the CPU: a 12.5 s take that decodes in 1.5 s idle took
+# 11-17 s with eight cores busy and burned 61-98 CPU-seconds doing it. Four
+# threads answer the same take in about 2 s under that load for 6 CPU-s,
+# and cost only a tenth of a second on an idle machine.
+CPU_THREADS = 4
 MODELS = ("v4_rnnt", "v4_ctc")
 DEFAULT_MODEL = "v4_rnnt"
 # The package's short checkpoint names (its ``_download_model`` table); the
@@ -184,6 +191,27 @@ class GigaAMEngine:
                 self.log.debug("GigaAM device probe: %s", exc)
         return "cpu"
 
+    def _limit_torch_threads(self, device: str) -> None:
+        """Keep torch from thrashing the CPU: four threads, one inter-op.
+
+        On the CPU torch starts a pool half the logical core count wide, and
+        a short take's windows leave those threads synchronizing more than
+        computing. The cap is set before the model is built, so its first
+        decode already runs small; a machine without torch (the config asks
+        for another engine) is left alone, never raised out of a load.
+        """
+        if device != "cpu":
+            return
+        try:
+            import torch
+            torch.set_num_threads(CPU_THREADS)
+            # The engine decodes one take at a time by its own lock, so the
+            # inter-op pool has nothing to overlap; it can only add threads.
+            with contextlib.suppress(RuntimeError):
+                torch.set_num_interop_threads(1)
+        except Exception as exc:  # noqa: BLE001 - a missing torch is not fatal
+            self.log.debug("GigaAM torch thread cap: %s", exc)
+
     def load(self) -> None:
         """Load once; keep in memory for the whole service lifetime.
 
@@ -209,6 +237,7 @@ class GigaAMEngine:
         with self._lock:
             t0 = time.time()
             device = self._device()
+            self._limit_torch_threads(device)
             staging = ""
             if _weights_ready(root, model_id):
                 download_root = root
@@ -320,6 +349,11 @@ class GigaAMEngine:
         pinned Ukrainian take says so instead of producing noise.
         """
         entered = time.monotonic()
+        if partial and self._lock.locked():
+            # A preview must never queue ahead of a final: when the model is
+            # taken by a pass that matters, the stale preview is dropped and
+            # the next tick tries again.
+            return ""
         with self._lock:
             lock_wait = time.monotonic() - entered
             lang = self._language()

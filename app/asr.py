@@ -1207,6 +1207,11 @@ class ASR:
         of the first segment. A partial writes none of them.
         """
         entered = time.monotonic()
+        if partial and self._lock.locked():
+            # A preview must never queue ahead of a final: when the model is
+            # taken by a pass that matters, the stale preview is dropped and
+            # the next tick tries again.
+            return ""
         with self._lock:
             lock_wait = time.monotonic() - entered
             t0 = time.time()

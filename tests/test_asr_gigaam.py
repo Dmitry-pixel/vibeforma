@@ -144,6 +144,41 @@ def test_load_on_a_cpu_machine_never_asks_for_cuda(monkeypatch, tmp_path):
     assert kwargs["fp16_encoder"] is False
 
 
+def test_load_on_the_cpu_caps_torch_threads(monkeypatch, tmp_path):
+    # A short take's windows leave a half-core-count pool synchronizing more
+    # than computing; the cap is set before the model is built (card-429).
+    monkeypatch.setattr(asr_gigaam, "MODELS_DIR", str(tmp_path))
+    torch = types.ModuleType("torch")
+    threads, interop = [], []
+    torch.set_num_threads = threads.append
+    torch.set_num_interop_threads = interop.append
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    _gigaam, _model_mod, _calls, _created = _fake_gigaam(monkeypatch)
+    eng = _engine()
+
+    eng.load()
+
+    assert threads == [asr_gigaam.CPU_THREADS]
+    assert interop == [1]
+
+
+def test_load_on_cuda_leaves_the_torch_pool_alone(monkeypatch, tmp_path):
+    monkeypatch.setattr(asr_gigaam, "MODELS_DIR", str(tmp_path))
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(is_available=lambda: True)
+    threads, interop = [], []
+    torch.set_num_threads = threads.append
+    torch.set_num_interop_threads = interop.append
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    _gigaam, _model_mod, _calls, _created = _fake_gigaam(monkeypatch)
+    eng = _engine(device="cuda")
+
+    eng.load()
+
+    assert threads == []
+    assert interop == []
+
+
 def test_load_replaces_the_ffmpeg_reader(monkeypatch, tmp_path):
     monkeypatch.setattr(asr_gigaam, "MODELS_DIR", str(tmp_path))
     _gigaam, model_mod, _calls, _created = _fake_gigaam(monkeypatch)
@@ -270,6 +305,21 @@ def test_partial_leaves_them_alone():
 
     assert eng.transcribe(_audio()) == "final take"
     assert eng.last_segments != ["keep"]
+
+
+def test_a_partial_yields_while_the_model_is_busy():
+    # The preview is the HUD's luxury; a final is the take the person waits
+    # for. A busy model drops the preview instead of queueing it (card-429).
+    eng = _engine()
+    model = _Model(_two_heads("final take"))
+    eng.model = model
+    eng._lock.acquire()
+    try:
+        assert eng.transcribe(_audio(), partial=True) == ""
+        assert model.paths == []
+    finally:
+        eng._lock.release()
+    assert eng.transcribe(_audio()) == "final take"
 
 
 # -- the lock, the name, the switch ----------------------------------------
