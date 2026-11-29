@@ -32,7 +32,7 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.15** names the active model right in the settings header — `GigaAM 4 · RNNT` or `GigaAM 4 · CTC` on GigaAM, `Whisper · Large 3 Turbo` and the rest of the catalog on Whisper, a local folder by its own name — and follows a switch made in the window or in the tray. The setup wizard now says where GigaAM lives: it ships with the app, downloads its weights on the first enable and is switched on in Settings › Model & language. A model revision update shows its progress, too: the **Update** button goes dark and reads "Updating…" while the weights download, and the status names the download instead of a busy service. See [What's new](#whats-new-in-0515).
+> **VibeForma 0.5.16** puts the active model in a framed plate in the middle of the settings header — a larger bold name with a second line that says which device the engine really uses and which language is pinned: `CPU · Russian` on GigaAM, `CUDA float16 · Russian` on Whisper. The device line asks the runtime that actually computes (torch for GigaAM, CTranslate2 for Whisper), so it no longer hides a GPU Whisper behind a CPU-only torch build. The update check shows its work, too: a spinning arc and the elapsed time while it checks or downloads, and "Downloading…" on the button; the panel's update chip stays readable at any HUD transparency. See [What's new](#whats-new-in-0516).
 
 ## What is VibeForma
 
@@ -47,7 +47,7 @@ Whisper also transcribes audio and video files, including whole folders, into TX
 | | |
 | --- | --- |
 | Platform | Windows 10/11 x64, ARM64 supported |
-| Recognition | local faster-whisper (primary, the default); CUDA float16 or CPU int8; a second dictation engine, GigaAM v4 (ru/en, CPU or CUDA), switched in settings or the tray |
+| Recognition | local faster-whisper (primary, the default); CUDA float16 or CPU int8; a second dictation engine, GigaAM v4 (ru/en, CPU in the shipped install), switched in settings or the tray |
 | Models | Whisper: large-v3, large-v3-turbo, medium, small — switch without restart; saved local CT2 folders with add/use/remove and return to the built-in. GigaAM: v4_rnnt (more accurate) or v4_ctc (faster), weights 464 MB on first use |
 | Dictation | global hotkey, toggle or hold-to-talk, VAD auto-stop, continuous mode without the 120 s cut, `Esc` to cancel; Normal / Accurate / Fast quality presets |
 | System audio | live subtitles of the default output in the panel, and the take recorded as a WAV with TXT and SRT beside it; nothing inserted |
@@ -57,6 +57,12 @@ Whisper also transcribes audio and video files, including whole folders, into TX
 | Integrations | CLI, MCP server for AI agents, local HTTP API on `127.0.0.1`, OpenAI-compatible endpoint, job API, stdin hook |
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
+
+## What's new in 0.5.16
+
+- **The active model is a centred plate in the header.** The engine and its model now stand in their own framed plate in the middle of the settings header, in a larger bold face, with a second line under the name. It still follows a switch made in the window or in the tray.
+- **The device line is true for each engine.** GigaAM runs on torch, and the installer ships a CPU-only torch build, so it reads `CPU`; Whisper runs on CTranslate2, which may see CUDA even when torch cannot, so it reads `CUDA float16` when the GPU is there. A config that asks for CUDA on a machine without it reads `CPU`, and a GPU-only compute type is never claimed on the CPU.
+- **The update check and the panel show their work.** While the check runs, the button reads "Checking for updates…"; while a release downloads and installs, it reads "Downloading…", with a spinning arc and the elapsed time in the status row. The panel's blue update chip reads white on the panel ground at any `hud_alpha`, instead of grey on a pale accent.
 
 ## What's new in 0.5.15
 

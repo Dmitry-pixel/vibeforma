@@ -1,3 +1,30 @@
+## 0.5.16 — 2026-11-29
+
+### Added
+- **The active model sits in a pill in the middle of the settings header.**
+  The engine and its model now have their own framed plate, centred in the
+  header and set in a larger bold face, with a second line under the name
+  that says which device the engine really uses and which language is
+  pinned — `CPU · Russian` on GigaAM, `CUDA float16 · Russian` on Whisper.
+  The device line asks the runtime that actually computes: torch for
+  GigaAM, CTranslate2 for Whisper. A CPU-only torch build no longer hides
+  a GPU Whisper, and a config that asks for CUDA on a machine without it
+  reads `CPU`, never the wish. A float16/bfloat16 compute type is never
+  claimed on the CPU, where CTranslate2 cannot run it.
+
+### Fixed
+- **The update check shows that it is working.** While a check runs the
+  button reads "Checking for updates…", and while a release downloads and
+  installs it reads "Downloading…". A spinning arc and the elapsed time
+  stand in the status row — "Downloading and installing 0.5.16… 01:13" —
+  so the header never looks frozen; the clock comes from the same stamp
+  the panel reads.
+- **The panel's update chip is readable at any transparency.** A disabled
+  Tk label falls back to the system grey, which all but vanished on the
+  accent once a low `hud_alpha` made it pale. While an install runs the
+  chip now reads white on the panel ground; the offered **Update** button
+  keeps the accent.
+
 ## 0.5.15 — 2026-11-29
 
 ### Added
