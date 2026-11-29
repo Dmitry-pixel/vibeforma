@@ -51,6 +51,29 @@ def test_delete_removes_one_entry(tmp_path):
     assert [r["text"] for r in store.load()] == ["two"]
 
 
+def test_two_takes_in_one_clock_tick_get_distinct_stamps(tmp_path,
+                                                         monkeypatch):
+    """A coarse clock must not let two takes share a stamp.
+
+    The stamp addresses the record on delete: equal stamps would remove the
+    wrong entry, so ``add`` keeps the ring's stamps strictly increasing.
+    """
+    store = history.History(str(tmp_path / "history.jsonl"))
+
+    class Frozen:
+        @staticmethod
+        def time():
+            return 1000.0
+
+    monkeypatch.setattr(history, "time", Frozen)
+    store.add("one")
+    store.add("two")
+    records = store.load()
+    assert records[0]["ts"] != records[1]["ts"]
+    assert store.delete(records[0]["ts"]) is True
+    assert [r["text"] for r in store.load()] == ["two"]
+
+
 def test_delete_addresses_the_record_after_the_ring_shifts(tmp_path,
                                                            monkeypatch):
     """F74: a full ring must not make a removal hit another record.

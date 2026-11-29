@@ -128,6 +128,15 @@ class History:
         with self._lock:
             items = self._read()
             ts = time.time()
+            # Two takes can land in one clock tick (a coarse CI clock); the
+            # stamp addresses a record on delete, so it stays unique.
+            if items:
+                try:
+                    last_ts = float(items[-1].get("ts") or 0.0)
+                except (TypeError, ValueError):
+                    last_ts = 0.0
+                if ts <= last_ts:
+                    ts = last_ts + 0.001
             record = {"ts": ts, "text": text, "chars": len(text),
                       "way": normalize_way(way)}
             if app:

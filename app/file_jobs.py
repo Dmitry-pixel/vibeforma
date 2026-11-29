@@ -398,7 +398,8 @@ class FileJobs:
         else:
             resolved = resolve_source(source, list(self.cfg.get("file_roots") or []))
         limit_mb = int(self.cfg.get("file_max_mb") or 0)
-        if limit_mb and os.path.getsize(resolved) > limit_mb * 1024 * 1024:
+        size_mb = os.path.getsize(resolved) / (1024 * 1024)
+        if limit_mb and size_mb > limit_mb:
             raise FilePathError(f"file is larger than {limit_mb} MB")
         names = [str(f).lower() for f in (formats or [])]
         for name in names:
@@ -423,7 +424,7 @@ class FileJobs:
             self._purge()
         self._wake.set()
         self.log.info("File job %s queued: %s (%.1f MB)", job.id, resolved,
-                      os.path.getsize(resolved) / (1024 * 1024))
+                      size_mb)
         self._emit(job)
         return job
 

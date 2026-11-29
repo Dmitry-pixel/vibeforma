@@ -1339,7 +1339,10 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 first_candidates = [stamp for stamp in (
                     chunk_first,
                     float(timings.get("first_segment_at", 0.0) or 0.0))
-                    if stamp > stop_ts]
+                    # 0.0 is the missing reading, never a stamp: a coarse
+                    # clock can put the first segment on the same tick as
+                    # the stop, and that 0.00 s is a true reading.
+                    if stamp > 0.0]
                 entry = timeline.TakeTimeline(
                     record_s=float(getattr(self, "_record_seconds", 0.0) or 0.0),
                     tail_s=_audio_seconds(buf),
