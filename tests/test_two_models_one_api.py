@@ -237,6 +237,7 @@ def _json(payload):
     return json.loads(payload)
 
 
+@pytest.mark.windows
 def test_two_models_one_api(tmp_path, monkeypatch):
     target = tmp_path / "vf"
     root = target / "models"

@@ -605,6 +605,7 @@ def test_progress_window_cancel_arms_only_the_current_event(monkeypatch):
     assert not first.is_set()   # one object per download, never global
 
 
+@pytest.mark.windows
 def test_tk_progress_window_shows_progress_and_arms_cancel(monkeypatch):
     tk = pytest.importorskip("tkinter")
     monkeypatch.setattr(install_env, "stdin_tty", lambda: True)

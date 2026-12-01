@@ -469,6 +469,7 @@ def test_the_reason_for_a_blocked_language_is_exact():
         "GigaAM understands ru and en")
 
 
+@pytest.mark.windows
 def test_engines_note_names_one_entry_point():
     from settings_window import engines_note
 
