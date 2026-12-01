@@ -24,7 +24,6 @@ import pytest
 np = pytest.importorskip("numpy")
 
 import asr  # noqa: E402 - asr imports numpy; skip the module first
-
 from vibeforma import settings_ops  # noqa: E402 - the settings seam
 
 # A minimal CTranslate2 header: binary version 6, the model name (length

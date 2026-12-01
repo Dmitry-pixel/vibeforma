@@ -10,9 +10,6 @@ import hotkey as hotkey_mod
 import pytest
 from config import DEFAULTS
 from hotkey import ComboTracker, HoldHotkey, key_token, parse_combo
-from vibeforma.app import build_hotkey, hotkey_mode
-from vibeforma.service import Service
-
 from vibeforma import (
     STATE_IDLE,
     STATE_LOADING,
@@ -20,6 +17,8 @@ from vibeforma import (
     STATE_PROCESSING,
     STATE_RECORDING,
 )
+from vibeforma.app import build_hotkey, hotkey_mode
+from vibeforma.service import Service
 
 ROOT = Path(__file__).resolve().parents[1]
 

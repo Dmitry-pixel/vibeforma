@@ -407,9 +407,8 @@ def test_failed_model_switch_returns_to_idle_not_error(monkeypatch):
     import time
     import types
 
-    import vibeforma.settings_ops as settings_ops
-
     import vibeforma
+    import vibeforma.settings_ops as settings_ops
 
     monkeypatch.setattr(settings_ops, "save", lambda cfg: None)
     notified: list[str] = []

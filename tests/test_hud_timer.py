@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 
 import hud
-
 from vibeforma import service as service_mod
 
 LOCALES = Path(__file__).resolve().parents[1] / "app" / "locales"

@@ -11,7 +11,6 @@ import config
 import main
 import pytest
 import updater
-
 from vibeforma import update_ops
 
 RELEASE = {

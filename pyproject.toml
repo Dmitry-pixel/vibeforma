@@ -2,8 +2,11 @@
 target-version = "py310"
 line-length = 100
 # app/gigaam is the vendored upstream package (MIT, card-398): it ships
-# verbatim and is not ours to restyle.
-extend-exclude = [".venv", "models", "logs", "docs", "app/gigaam"]
+# verbatim and is not ours to restyle. /vibeforma is a stray test artifact
+# at the repository root (cue WAVs): anchored to the root, so the app
+# package app/vibeforma stays linted, and a leftover directory never
+# enters the gate as a top-level package.
+extend-exclude = [".venv", "models", "logs", "docs", "app/gigaam", "/vibeforma"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B", "SIM", "UP", "I", "S", "BLE", "RUF100"]

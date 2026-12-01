@@ -26,9 +26,8 @@ import hud
 import numpy as np
 import transcript
 from transcript import Segment, Word
-from vibeforma.service import Service
-
 from vibeforma import service as service_mod
+from vibeforma.service import Service
 
 SAMPLE_RATE = 16000
 

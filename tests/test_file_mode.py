@@ -1028,9 +1028,8 @@ def test_cli_survives_a_closed_stderr_pipe():
 
 
 def test_cli_without_a_running_service_exits_one():
-    from vibeforma.pipe import PipeUnavailable
-
     from vibeforma import app as app_mod
+    from vibeforma.pipe import PipeUnavailable
 
     def client(_payload, on_event=None):
         raise PipeUnavailable("VibeForma is not running")
@@ -1218,9 +1217,8 @@ def test_location_json_omits_the_pipe_until_it_listens(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name != "nt", reason="named pipes are Windows-only")
 def test_pipe_answers_loading_before_the_model_and_works_after(tmp_path,
                                                               monkeypatch):
-    from vibeforma.service import Service
-
     from vibeforma import pipe as pipe_mod
+    from vibeforma.service import Service
 
     # A unique channel name: a live installed service on the user's real pipe
     # must not answer for this test.

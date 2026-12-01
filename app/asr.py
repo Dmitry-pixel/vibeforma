@@ -31,7 +31,6 @@ from config import (
 )
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 from transcript import Segment, Word, words_text
-
 from vibeforma import streams
 
 try:  # faster-whisper >= 1.1 ships the batched wrapper; older builds do not

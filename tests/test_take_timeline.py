@@ -16,9 +16,8 @@ import hud
 import numpy as np
 import pytest
 import timeline
-from vibeforma.service import Service, _tail_voiced_s
-
 from vibeforma import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING
+from vibeforma.service import Service, _tail_voiced_s
 
 KEYS = (
     "record", "tail", "chunks", "chunk_wait", "lock_wait", "first_segment",

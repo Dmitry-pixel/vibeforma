@@ -662,9 +662,8 @@ def test_cli_transcribe_folder_help_and_bad_arguments(tmp_path):
 
 
 def test_cli_cancel_batch(tmp_path):
-    from vibeforma.pipe import PipeUnavailable
-
     from vibeforma import app as app_mod
+    from vibeforma.pipe import PipeUnavailable
 
     def _run(answer=None, argv=None):
         out, err = io.StringIO(), io.StringIO()

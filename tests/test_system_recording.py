@@ -26,10 +26,9 @@ np = pytest.importorskip("numpy")
 
 import system_recording  # noqa: E402
 import transcript  # noqa: E402
-from vibeforma.service import Service  # noqa: E402
-
 from vibeforma import STATE_IDLE, STATE_RECORDING  # noqa: E402
 from vibeforma import service as service_mod  # noqa: E402
+from vibeforma.service import Service  # noqa: E402
 
 SAMPLE_RATE = system_recording.SAMPLE_RATE
 FRAME = 512

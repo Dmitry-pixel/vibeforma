@@ -177,7 +177,6 @@ def _put_gigaam(root, model_id):
 def _ops_host(cfg):
     """The settings part of the service over the frozen config, no window."""
     import vibeforma.settings_ops as ops_module
-
     from vibeforma import STATE_IDLE
 
     host = object.__new__(ops_module.SettingsOps)

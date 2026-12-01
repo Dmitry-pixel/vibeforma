@@ -19,18 +19,17 @@ pytest.importorskip("numpy")
 
 import config
 import i18n
+from vibeforma import (
+    STATE_IDLE,
+    STATE_RECORDING,
+    model_updates,
+)
 from vibeforma.model_updates import (
     MODEL_UPDATE_DONE,
     MODEL_UPDATE_ERROR,
     MODEL_UPDATE_FOUND,
     MODEL_UPDATE_IDLE,
     ModelUpdateActions,
-)
-
-from vibeforma import (
-    STATE_IDLE,
-    STATE_RECORDING,
-    model_updates,
 )
 
 ROOT = Path(__file__).resolve().parents[1]

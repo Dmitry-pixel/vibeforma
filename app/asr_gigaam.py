@@ -40,7 +40,6 @@ import numpy as np
 from config import MODELS_DIR
 from numpy.typing import NDArray
 from transcript import Segment
-
 from vibeforma import streams
 
 SAMPLE_RATE = 16000

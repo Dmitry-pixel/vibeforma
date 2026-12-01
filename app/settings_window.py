@@ -45,7 +45,6 @@ from config import (
     VERSION,
     normalize_app_profiles,
 )
-
 from vibeforma import (
     STATE_LOADING,
     STATE_PROCESSING,

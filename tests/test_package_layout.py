@@ -31,10 +31,9 @@ def test_public_entry_points_stay_importable():
 
 
 def test_package_split_keeps_the_service_surface():
+    from vibeforma import STATE_ERROR, STATE_IDLE, STATE_RECORDING
     from vibeforma.http_api import HTTP_MAX_BODY, start_http_api
     from vibeforma.service import Service
-
-    from vibeforma import STATE_ERROR, STATE_IDLE, STATE_RECORDING
 
     assert len({STATE_IDLE, STATE_RECORDING, STATE_ERROR}) == 3
     assert callable(start_http_api) and callable(Service)

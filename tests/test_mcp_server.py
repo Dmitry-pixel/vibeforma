@@ -7,7 +7,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
 from vibeforma import mcp_server
 
 TOKEN = "test-token"  # noqa: S105 - a test value, not a secret

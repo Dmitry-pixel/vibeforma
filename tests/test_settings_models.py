@@ -113,7 +113,6 @@ def _ops_host(cfg, root, monkeypatch):
     pytest.importorskip("numpy")
     import config
     import vibeforma.settings_ops as ops_module
-
     from vibeforma import STATE_IDLE
 
     host = object.__new__(ops_module.SettingsOps)
