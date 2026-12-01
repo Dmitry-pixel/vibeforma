@@ -126,9 +126,10 @@ class HistoryActions(ServiceHost):
         if code not in LANGS:
             return
         # The dictation engine decides what it can recognize (card-385): a
-        # language outside its list never lands in the config - the person
-        # is told, the pinned language stays.
-        if not engine_catalog.supports_language(self.current_engine(), code):
+        # language outside its checkpoint's set never lands in the config -
+        # the person is told, the pinned language stays.
+        if not engine_catalog.supports_language(
+                self.current_engine(), code, self.cfg.get("gigaam_model")):
             if self.tray:
                 self.tray.notify(self.tr(
                     "notify.lang_unsupported",

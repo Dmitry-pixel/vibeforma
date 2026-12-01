@@ -9,8 +9,9 @@ from pathlib import Path
 
 import stats
 import stats_ui
-from vibeforma import STATE_PROCESSING, STATE_RECORDING
 from vibeforma.service import Service
+
+from vibeforma import STATE_PROCESSING, STATE_RECORDING
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "app" / "vibeforma" / "service.py"

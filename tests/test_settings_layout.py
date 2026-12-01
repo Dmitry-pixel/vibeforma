@@ -314,3 +314,79 @@ def test_an_empty_device_stays_the_system_default(tk_root):
     shown, chosen, default_label = _saved_device(tk_root, "", ["Built-in Mic"])
     assert shown == default_label
     assert chosen == ""
+
+
+def _model_tab_host(root, cfg, models_dir, monkeypatch):
+    """The Model tab built live on a bare root, over a temp models folder."""
+    import types
+    i18n, settings_window = _lazy_modules()
+    tk = pytest.importorskip("tkinter")
+    monkeypatch.setattr(settings_window, "MODELS_DIR", str(models_dir))
+
+    class Host(settings_window.SettingsWindow):
+        def __init__(self):
+            self.win = root
+            self.cfg = cfg
+            self.tr = lambda key, **kw: i18n.t(cfg, key, **kw)
+            self._px = lambda value: int(round(value))
+            self.rows = {}
+            self._search_index = []
+            self._frame_key = {}
+            self.log = types.SimpleNamespace(
+                debug=lambda *a: None, exception=lambda *a: None)
+            self.svc = types.SimpleNamespace(
+                live={}, pending_model_update={}, model_update_state="idle",
+                engine_choices=lambda: [("whisper", "Whisper", True),
+                                        ("gigaam", "GigaAM", True)],
+                input_device_names=lambda: ["Built-in Mic"])
+            frame = tk.Frame(root)
+            self._frame_key[frame] = "model"
+            frame.pack()
+            self._build_model_tab(frame)
+
+    return Host()
+
+
+def test_the_model_tab_builds_live_with_two_pickers(tk_root, tmp_path,
+                                                    monkeypatch):
+    """The whole Model tab builds on a live root and draws both pickers.
+
+    A regression check that the two per-engine dropdowns are wired into the
+    tab without breaking the build (card-457): every engine has one picker
+    over its catalog with a size, the leftover list stands beside them, and
+    the active-model blocks still exist.
+    """
+    i18n, settings_window = _lazy_modules()
+    import model_catalog
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf-cache"))
+    cfg = {"locale": "en", "language": "en", "engine": "whisper",
+           "model": "large-v3-turbo", "gigaam_model": "v4_rnnt",
+           "model_folders": []}
+    host = _model_tab_host(tk_root, cfg, tmp_path / "models", monkeypatch)
+    try:
+        assert set(host.language_pickers) == {"whisper", "gigaam"}
+        for engine in ("whisper", "gigaam"):
+            menu = host.language_pickers[engine]["menu"]
+            end = menu.index("end")
+            labels = ([str(menu.entrycget(i, "label"))
+                       for i in range(end + 1)] if end is not None else [])
+            assert len(labels) == len(model_catalog.for_engine(engine))
+            for entry, label in zip(model_catalog.for_engine(engine), labels,
+                                    strict=True):
+                assert entry.id in label
+                assert i18n.t(cfg, "model.size_gb", gb=entry.gb) in label
+        assert hasattr(host, "other_model_rows")
+        # The tab still builds on the live window; the header pill is drawn.
+        assert host.win.winfo_exists()
+        assert hasattr(host, "whisper_box") and hasattr(host, "gigaam_box")
+    finally:
+        _clear_root(tk_root)
+
+
+# -- the Whisper state line without a model (card-451) -----------------------
+def test_the_whisper_state_line_names_the_missing_choice():
+    """The active-model block has one state line; on an empty model it must
+    name the missing choice instead of reading a disk state for no model."""
+    update = _method(_source(), "_update_model_desc")
+    assert "settings.whisper_not_selected" in update
+    assert "model_state_key" in update   # a real pick still reads its files

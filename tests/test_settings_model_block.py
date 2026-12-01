@@ -127,11 +127,31 @@ def test_a_gigaam_checkpoint_reads_its_weights(tmp_path, monkeypatch):
     monkeypatch.setattr(asr_gigaam, "MODELS_DIR", str(tmp_path))
     assert settings_window.model_on_disk("v4_rnnt",
                                          catalog.GIGAAM) is False
-    (tmp_path / "gigaam").mkdir()
-    (tmp_path / "gigaam" / "v4_rnnt.ckpt").write_bytes(b"weights")
+    folder = tmp_path / "gigaam"
+    folder.mkdir()
+    folder.joinpath("v4_rnnt.ckpt").write_bytes(b"weights")
+    # A dual-head checkpoint is partial without its two tokenizers (card-431).
+    assert asr_gigaam.weights_ready("v4_rnnt") is False
+    folder.joinpath("v4_rnnt_raw_tokenizer.model").write_bytes(b"tok")
+    folder.joinpath("v4_rnnt_e2e_tokenizer.model").write_bytes(b"tok")
     assert asr_gigaam.weights_ready("v4_rnnt") is True
     assert settings_window.model_on_disk("v4_rnnt",
                                          catalog.GIGAAM) is True
+
+
+def test_the_gigaam_picker_offers_the_third_checkpoint(model_tab):
+    _i18n, settings_window, _catalog = _lazy_modules()
+    host = model_tab
+    # Card-433/457: the picker reads the catalog, so Multilingual-v2 appears
+    # beside the two v4 checkpoints without a new list anywhere.
+    menu = host.language_pickers["gigaam"]["menu"]
+    end = menu.index("end")
+    labels = [str(menu.entrycget(i, "label")) for i in range(end + 1)]
+    assert any("multilingual_v2_rnnt" in label for label in labels)
+    assert "multilingual_v2_rnnt" in host._gigaam_by_name.values()
+    assert host.tr("gigaam.model.multilingual_v2_rnnt") in host._gigaam_by_name
+    assert (settings_window.GIGAAM_HEADER_NAMES["multilingual_v2_rnnt"]
+            == "GigaAM Multilingual-v2 \u00b7 RNNT")
 
 
 # -- the line after a failed switch -----------------------------------------
@@ -347,7 +367,8 @@ def test_the_gigaam_engine_shows_its_own_weights_row(model_tab):
     host._show_engine_model("gigaam")
     assert host.gigaam_box.winfo_manager() == "grid"
     assert host.whisper_box.winfo_manager() == ""
-    assert host.gigaam_menu.winfo_manager() == "grid"
+    assert host.gigaam_name.winfo_manager() == "grid"
+    assert host.gigaam_state.winfo_manager() == "grid"
     # A regrid of the same widgets: the window is never rebuilt.
     assert host.folder_list is folders
     host._show_engine_model("whisper")
@@ -501,3 +522,59 @@ def test_the_new_keys_are_in_both_locales():
     assert "model.switch_download_failed" not in en
     assert "notify.model_download_failed" in ru
     assert "notify.model_download_failed" in en
+
+
+# -- a GigaAM-only install (card-451) ---------------------------------------
+def test_gigaam_only_tab_marks_no_whisper_model_active(tk_root):
+    _i18n, _settings_window, _catalog = _lazy_modules()
+    import model_catalog
+    cfg = _model_cfg(engine="gigaam")
+    cfg["model"] = ""
+    host = _model_host(tk_root, cfg)
+    try:
+        # No Whisper row of the seven is marked active, the model field
+        # carries no substituted default, and the state line names what is
+        # missing instead of a disk state of no model.
+        for entry in model_catalog.LANGUAGE_MODELS:
+            if entry.engine == "whisper":
+                assert host._language_model_active(entry) is False
+        assert host.v_model.get() == ""
+        assert host.model_state.cget("text") == host.tr(
+            "settings.whisper_not_selected")
+        assert host.tr("settings.whisper_not_selected") == \
+            "no Whisper model selected"
+    finally:
+        _clear_root(tk_root)
+
+
+def test_gigaam_only_refused_switch_returns_to_the_not_selected_line(tk_root):
+    cfg = _model_cfg(engine="gigaam")
+    cfg["model"] = ""
+    live = {"model_switch": {"name": "large-v3", "ok": False,
+                             "reason": "model.whisper_not_installed"}}
+    host = _model_host(tk_root, cfg, live)
+    try:
+        host.v_model.set("large-v3")
+        host._sync_model_after_switch()
+        assert host.v_model.get() == ""
+        assert host.model_state.cget("text") == host.tr(
+            "settings.whisper_not_selected")
+        text = host.model_status.cget("text")
+        assert _tr(cfg)("model.whisper_not_installed",
+                        name="large-v3") in text
+    finally:
+        _clear_root(tk_root)
+
+
+def test_the_card_451_keys_are_in_both_locales():
+    ru = json.loads((LOCALES / "ru.json").read_text(encoding="utf-8"))
+    en = json.loads((LOCALES / "en.json").read_text(encoding="utf-8"))
+    for key in ("settings.whisper_not_selected",
+                "model.whisper_not_installed", "engine.not_installed"):
+        assert ru.get(key), key
+        assert en.get(key), key
+    assert en["settings.whisper_not_selected"] == "no Whisper model selected"
+    # The card's own Russian wording (prohibition 19: \u escapes).
+    assert "\u043c\u043e\u0434\u0435\u043b\u044c Whisper \u043d\u0435 " \
+        "\u0432\u044b\u0431\u0440\u0430\u043d\u0430" in ru[
+            "settings.whisper_not_selected"]

@@ -209,6 +209,9 @@ class StubService:
     def set_engine(self, name):
         self.calls.append(("engine", name))
 
+    def set_gigaam_model(self, name):
+        self.calls.append(("gigaam_model", name))
+
     def set_language(self, code):
         self.calls.append(("lang", code))
 
@@ -285,9 +288,17 @@ def test_device_submenu_without_devices_is_an_unusable_placeholder(menu):
     assert not children[0].enabled
 
 
+def _whisper_items(children):
+    return list(children)[:len(tray.MODELS)]
+
+
+def _gigaam_items(children):
+    return [child for child in children if "gigaam.model." in child.text]
+
+
 def test_model_submenu_lists_the_catalog_and_switches_model(menu):
     service, root = menu
-    children = list(pick(root, "tray.model").submenu)
+    children = _whisper_items(pick(root, "tray.model").submenu)
     for child, name in zip(children, tray.MODELS, strict=True):
         assert child.text.endswith(name)
     children[0](None)
@@ -296,12 +307,33 @@ def test_model_submenu_lists_the_catalog_and_switches_model(menu):
 
 def test_model_submenu_marks_the_current_model(menu):
     service, root = menu
-    children = list(pick(root, "tray.model").submenu)
+    children = _whisper_items(pick(root, "tray.model").submenu)
     current = list(tray.MODELS).index(service.model)
     assert children[current].text != tray.MODELS[current]
     assert children[current].text.endswith(tray.MODELS[current])
     assert [child.text for i, child in enumerate(children) if i != current] == [
         name for i, name in enumerate(tray.MODELS) if i != current]
+
+
+def test_model_submenu_names_the_gigaam_checkpoints_and_switches(menu):
+    service, root = menu
+    children = _gigaam_items(pick(root, "tray.model").submenu)
+    import model_catalog
+    ids = [entry.id for entry in model_catalog.for_engine("gigaam")]
+    assert len(children) == len(ids)
+    for child, checkpoint in zip(children, ids, strict=True):
+        assert checkpoint in child.text
+    children[1](None)
+    assert service.calls == [("gigaam_model", ids[1])]
+
+
+def test_model_submenu_marks_the_active_gigaam_checkpoint(menu):
+    service, root = menu
+    service.cfg["gigaam_model"] = "v4_ctc"
+    children = _gigaam_items(pick(root, "tray.model").submenu)
+    marked = [child.text for child in children if child.text.startswith("•")]
+    assert len(marked) == 1
+    assert "v4_ctc" in marked[0]
 
 
 def test_engine_submenu_lists_engines_and_switches(menu):
@@ -375,8 +407,9 @@ def test_failed_model_switch_returns_to_idle_not_error(monkeypatch):
     import time
     import types
 
-    import vibeforma
     import vibeforma.settings_ops as settings_ops
+
+    import vibeforma
 
     monkeypatch.setattr(settings_ops, "save", lambda cfg: None)
     notified: list[str] = []

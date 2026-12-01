@@ -8,7 +8,7 @@ from typing import Any
 import dictionary
 import snippets
 
-VERSION = "0.5.17"
+VERSION = "0.5.18"
 
 SERVICE_DIR = os.path.dirname(os.path.abspath(__file__))
 # The service folder holds run.cmd and main.py both in a source checkout
@@ -79,7 +79,9 @@ from model_catalog import MODEL_GB as MODEL_GB  # noqa: E402
 from model_catalog import MODELS as MODELS  # noqa: E402
 
 # Native names (endonyms) shown in the UI: every language is written in
-# that language itself.
+# that language itself. The table covers every language the product can
+# recognize - Whisper's menu (LANGS) and the GigaAM Multilingual-v2 set;
+# the menu itself stays LANGS (card-431).
 LANG_NAMES = {
     "en": "English", "ru": "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
     "uk": "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430", "de": "Deutsch",
@@ -89,6 +91,13 @@ LANG_NAMES = {
     "tr": "Türkçe", "he": "עברית", "ar": "العربية", "fa": "فارسی",
     "hi": "हिन्दी", "th": "ไทย", "vi": "Tiếng Việt", "zh": "中文",
     "ja": "日本語", "ko": "한국어",
+    # The 12 further languages of GigaAM Multilingual-v2 (card-431).
+    "kk": "\u049a\u0430\u0437\u0430\u049b\u0448\u0430", "ky": "\u041a\u044b\u0440\u0433\u044b\u0437\u0447\u0430",
+    "uz": "O\u02bbzbekcha", "be": "\u0411\u0435\u043b\u0430\u0440\u0443\u0441\u043a\u0430\u044f",
+    "ba": "\u0411\u0430\u0448\u04a1\u043e\u0440\u0442\u0441\u0430", "ka": "\u10e5\u10d0\u10e0\u10d7\u10e3\u10da\u10d8",
+    "hy": "\u0540\u0561\u0575\u0565\u0580\u0565\u0576", "ro": "Rom\u00e2n\u0103",
+    "tk": "T\u00fcrkmen\u00e7e", "az": "Az\u0259rbaycanca",
+    "tg": "\u0422\u043e\u04b7\u0438\u043a\u04e3", "tt": "\u0422\u0430\u0442\u0430\u0440\u0447\u0430",
 }
 
 DEFAULTS = {
@@ -107,7 +116,7 @@ DEFAULTS = {
     # Dictation engine (card-385): whisper is shipped; gigaam is optional and
     # present only where its package and torch are installed.
     "engine": "whisper",                # whisper | gigaam
-    "gigaam_model": "v4_rnnt",          # v4_rnnt (WER) | v4_ctc (speed)
+    "gigaam_model": "v4_rnnt",          # checkpoint id, see engine_catalog.GIGAAM_MODELS
     "device": "cuda",
     "compute_type": "float16",
     "language": "en",                   # pinned exactly: a LANGS code, never guessed

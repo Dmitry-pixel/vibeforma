@@ -1,3 +1,80 @@
+## 0.5.18 — 2026-12-01
+
+### Added
+- **Whisper and GigaAM each carry one model, and the installer asks for
+  both.** One catalog names the models per engine — Whisper: large-v3,
+  large-v3-turbo, medium, small; GigaAM: v4_rnnt, v4_ctc,
+  multilingual_v2_rnnt — and the setup window shows a dropdown list per
+  engine instead of a single Whisper list, with "Do not download" in each
+  and large-v3-turbo and v4_rnnt preselected on any machine. A third row
+  picks the default microphone (the system default or any input device) and
+  writes `input_device` into `config.json`. `--models` takes at most one id
+  per engine and refuses a second one by name before writing anything;
+  `--input-device` carries the microphone without a window; `--model`
+  keeps its contract of one Whisper model. The GigaAM checkpoint downloads
+  through the product's own store, with a progress window and a working
+  Cancel, and the disk preflight sums the chosen models before the first
+  write.
+- **GigaAM Multilingual-v2: a third checkpoint in 21 languages.** Next to
+  `v4_rnnt` and `v4_ctc` (Russian and English), the installer and the
+  settings offer `multilingual_v2_rnnt` — 1.57 GB, ru, en, kk, ky, uz, be,
+  fr, es, ba, ka, hy, ro, tk, az, tg, de, it, nl, pl, pt, tt. The language
+  menu follows the chosen checkpoint: a pinned language outside its set
+  falls back to Whisper with the reason, and a refusal from the engine
+  names the checkpoint and its set.
+- **File transcription on GigaAM.** Files, folders and the CLI now run on
+  the active engine instead of Whisper only: a video container gives up its
+  audio track, a GigaAM file is cut into 30-second cues, and TXT, JSON, SRT
+  and VTT keep their timestamps; progress, pause before a dictation, cancel
+  and the queue behave as before. Word-level timestamps, `prompt` and
+  `clip_timestamps` stay Whisper's, and a GigaAM job lists them as
+  unavailable in `warnings[]` rather than inventing them.
+- **A GigaAM-only install.** Leaving Whisper out is a legal setup: the
+  wizard refuses only an empty choice of both engines, `config.json` gets
+  `engine: gigaam` with an empty `model`, and the service starts on GigaAM —
+  dictation, file mode and the API run without a Whisper checkpoint or its
+  weights. A GigaAM failure names what is really available, and history
+  re-recognition uses the active engine or refuses by name
+  (`whisper_not_installed`) instead of building an empty Whisper loader.
+
+### Changed
+- **Settings: two dropdowns, one model each.** The Model & language tab
+  replaces the download rows with a Whisper list and a GigaAM list; the
+  model on disk is marked and is the one dictation uses, the others show
+  their size, and choosing another one downloads it through the same store.
+  One slot rule lives in `app/model_store.py`: at most one model per engine
+  on disk and two in total. A third download is refused with `slot_taken`
+  (`engine_has_model` or `two_on_disk`) naming the occupant and what to
+  delete, before a byte is fetched — from the window, the installer and the
+  first service start alike. Deleting frees the slot; the model dictation
+  uses is protected until the engine is switched; models downloaded before
+  this release beyond the pair are listed separately as other models on
+  disk and stay until deleted by hand.
+- **One local HTTP API on the active model.** One listener on `127.0.0.1`
+  and one set of routes — `/v1/audio/transcriptions`, `/transcribe`,
+  `/jobs`, `/capabilities`; a request never picks an engine or a model.
+  A `model` or `engine` field answers `400 model_not_selectable` or
+  `400 engine_not_selectable` with the active names, the per-model paths
+  are gone, and the old `/whisper/v1` and `/gigaam/v1` channels answer
+  `410 api_retired` pointing at `/v1`. `/capabilities` and `location.json`
+  publish one `base_url`, `active_engine`, `active_model` and `engines[]`
+  as a reference of what can answer now; `models[]` states what is on
+  disk, and the choice is the config default, never a request field.
+
+### Fixed
+- **A GigaAM failure no longer promises Whisper where there is none.** On
+  a GigaAM-only install the tray and the settings notice name the state
+  that is really there.
+- **History re-recognition on a GigaAM-only install** no longer builds a
+  temporary Whisper loader with an empty model or looks for Whisper
+  weights; it uses the active engine, or refuses with
+  `whisper_not_installed` when Whisper is asked for.
+- **A GigaAM download that is cancelled or fails leaves nothing behind**,
+  and a checkpoint counts as ready only when all its files are there: the
+  tokenizer files are checked together with the weights, and a
+  half-written download is removed whole instead of being offered as a
+  model.
+
 ## 0.5.17 — 2026-11-29
 
 ### Fixed

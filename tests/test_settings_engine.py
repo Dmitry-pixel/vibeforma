@@ -4,9 +4,9 @@ The settings window knows the engine: a row marks the current one, names the
 reason an unavailable one is disabled, and asks the service for the switch in
 its own thread. The GigaAM checkpoint row is live only while dictation runs on
 GigaAM and goes through ``set_gigaam_model`` with the same cycle gate, the
-same rollback and a named notification. The language menu narrows to what the
-engine takes: under GigaAM the other entries stay visible and disabled with
-the reason, because the language is shared by dictation and files.
+same rollback and a named notification. The language menu is exactly the set
+of the live checkpoint (card-433): two languages on v4, twenty-one on
+Multilingual-v2; the language stays shared by dictation and files.
 """
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ from pathlib import Path
 import config
 import i18n
 import pytest
+from vibeforma.settings_ops import SettingsOps
+
 from vibeforma import STATE_IDLE, STATE_RECORDING
 from vibeforma import settings_ops as settings_ops_module
-from vibeforma.settings_ops import SettingsOps
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "app" / "settings_window.py"
@@ -94,22 +95,16 @@ class _Tray:
 
 
 class _DictationEngine:
-    """An engine with the surface ``set_gigaam_model`` reads."""
+    """The GigaAM object the settings host keeps in its slot (card-435).
+
+    ``result`` and ``raises`` stand for an engine that refuses or fails the
+    switch: the slot hands them to the worker as a refusal or an exception.
+    """
 
     def __init__(self, cfg: dict, result=True, raises=False):
         self.cfg = cfg
-        self.loaded = []
         self.result = result
         self.raises = raises
-
-    def reload_model(self, name):
-        self.loaded.append(name)
-        if self.raises:
-            raise RuntimeError("the checkpoint is unreadable")
-        if self.result:
-            # Like asr_gigaam.GigaAMEngine: the config follows the swap.
-            self.cfg["gigaam_model"] = name
-        return self.result
 
 
 class _WhisperEngine:
@@ -122,7 +117,12 @@ class _WhisperEngine:
 
 
 class _Host(SettingsOps):
-    """The settings part of the service without the rest of it."""
+    """The settings part of the service without the rest of it.
+
+    Card-435 moved the engine switches onto ``Service.acquire``: this host
+    answers the same protocol with a plain slot that hands out its own
+    engines, counting every acquisition.
+    """
 
     def __init__(self, cfg: dict, asr=None, dictation_asr=None):
         self.cfg = cfg
@@ -132,10 +132,29 @@ class _Host(SettingsOps):
         self.state = STATE_IDLE
         self.states = []
         self.tray = None
+        self.engine_slot: dict = {}
+        self._engine_slot_model: dict = {}
+        self.acquired: list = []
 
     def _set_state(self, state):
         self.state = state
         self.states.append(state)
+
+    def slot_model(self, engine_id):
+        return str(self._engine_slot_model.get(engine_id, ""))
+
+    def acquire(self, engine_id, model_id):
+        self.acquired.append((engine_id, model_id))
+        engine = self.dictation_asr if engine_id == "gigaam" else self.asr
+        if engine is None:
+            raise RuntimeError("nothing to acquire")
+        if getattr(engine, "raises", False):
+            raise RuntimeError("the checkpoint is unreadable")
+        if not getattr(engine, "result", True):
+            return None
+        self.engine_slot[engine_id] = engine
+        self._engine_slot_model[engine_id] = model_id
+        return engine
 
 
 @pytest.fixture(autouse=True)
@@ -148,6 +167,18 @@ def _no_save(monkeypatch):
 
     monkeypatch.setattr(settings_ops_module, "save", fake_save)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def _checkpoint_weights_present(monkeypatch):
+    """The switch tests exercise the load/rollback path (card-400); card-433
+    added an on-disk gate before the load, so these stand the weights present
+    and keep their original intent. The refusal itself is tested in
+    test_settings_models.py."""
+    import model_files
+
+    monkeypatch.setattr(model_files, "weights_ready",
+                        lambda model_id, root: True)
 
 
 def _gigaam_host(**cfg):
@@ -187,13 +218,13 @@ def test_the_checkpoint_choice_runs_in_the_background(monkeypatch):
 
 
 def test_a_busy_cycle_refuses_the_checkpoint_switch():
-    host, engine = _gigaam_host()
+    host, _engine = _gigaam_host()
     host.state = STATE_RECORDING
 
     host.set_gigaam_model("v4_ctc")
 
     assert host.cfg["gigaam_model"] == "v4_rnnt"
-    assert engine.loaded == []
+    assert host.acquired == []
     assert host.tray.messages == ["Wait for the current cycle to finish"]
 
 
@@ -202,9 +233,14 @@ def test_the_switch_loads_saves_and_names_the_model(_no_save):
 
     host._set_gigaam_model_worker("v4_ctc")
 
-    assert engine.loaded == ["v4_ctc"]
+    # The switch goes through the slot (card-435): one engine object, no
+    # second instance, and the config is written once, after the load.
+    assert host.acquired == [("gigaam", "v4_ctc")]
+    assert host.dictation_asr is host.engine_slot["gigaam"] is engine
     assert host.cfg["gigaam_model"] == "v4_ctc"
     assert _no_save[-1]["gigaam_model"] == "v4_ctc"
+    assert len([s for s in _no_save
+                if s.get("gigaam_model") == "v4_ctc"]) == 1
     assert host.state == STATE_IDLE
     assert host.tray.messages == ["GigaAM model: v4_ctc"]
 
@@ -215,13 +251,14 @@ def test_a_refused_switch_restores_the_previous_name(_no_save):
 
     host._set_gigaam_model_worker("v4_ctc")
 
-    assert engine.loaded == ["v4_ctc"]
+    assert host.acquired == [("gigaam", "v4_ctc")]
     assert host.cfg["gigaam_model"] == "v4_rnnt"
     assert host.state == STATE_IDLE
     assert len(host.tray.messages) == 1
     assert "did not load" in host.tray.messages[0]
     assert "previous one stays" in host.tray.messages[0]
     assert all(saved.get("gigaam_model") != "v4_ctc" for saved in _no_save)
+    assert host.dictation_asr is engine      # the old checkpoint stays held
 
 
 def test_a_failed_load_rolls_the_config_back_too(_no_save):
@@ -234,8 +271,9 @@ def test_a_failed_load_rolls_the_config_back_too(_no_save):
     assert host.state == STATE_IDLE
     assert len(host.tray.messages) == 1
     assert "did not load" in host.tray.messages[0]
-    # A failed swap leaves nothing new on disk.
+    # A failed swap leaves nothing new on disk and nothing new in the slot.
     assert all(saved.get("gigaam_model") != "v4_ctc" for saved in _no_save)
+    assert host.slot_model("gigaam") == ""
 
 
 def test_whisper_never_takes_a_gigaam_checkpoint(_no_save):
@@ -248,11 +286,118 @@ def test_whisper_never_takes_a_gigaam_checkpoint(_no_save):
     host._set_gigaam_model_worker("v4_ctc")
 
     assert whisper.loaded == []
+    assert host.acquired == []
     assert cfg["gigaam_model"] == "v4_rnnt"
     assert host.state == STATE_IDLE
     assert len(host.tray.messages) == 1
     assert "not on Whisper" in host.tray.messages[0]
     assert _no_save == []
+
+
+# -- a GigaAM-only install (card-451) ---------------------------------------
+def _gigaam_only_host():
+    """The card-449 state: GigaAM dictation, no Whisper in memory, no model.
+
+    Every Whisper refusal is named, the config never moves, nothing loads.
+    """
+    base = {"locale": "en", "language": "en", "engine": "gigaam",
+            "gigaam_model": "v4_rnnt", "model": ""}
+    engine = _DictationEngine(base)
+    host = _Host(base, asr=None, dictation_asr=engine)
+    host.live = {}
+    host.tray = _Tray()
+    return host, engine
+
+
+def test_gigaam_only_model_switch_refuses_before_any_thread(_no_save,
+                                                           monkeypatch):
+    host, _engine = _gigaam_only_host()
+    started = []
+
+    class _Thread:
+        def __init__(self, target=None, args=(), daemon=None):
+            started.append((target, args))
+
+        def start(self):
+            raise AssertionError("the refusal must not reach the thread")
+
+    monkeypatch.setattr(settings_ops_module.threading, "Thread", _Thread)
+
+    host.set_model("large-v3-turbo")
+
+    assert started == []
+    assert host.states == []
+    assert _no_save == []
+    assert host.cfg["model"] == ""
+    assert host.live["model_switch"] == {
+        "name": "large-v3-turbo", "ok": False,
+        "reason": "model.whisper_not_installed"}
+    assert host.tray.messages == [host.tr("model.whisper_not_installed")]
+
+
+def test_gigaam_only_engine_switch_refuses_whisper_and_saves_nothing(
+        _no_save):
+    host, _engine = _gigaam_only_host()
+
+    host._set_engine_worker("whisper")
+
+    assert host.cfg["engine"] == "gigaam"
+    assert _no_save == []
+    assert host.states == []
+    assert host.acquired == []
+    assert len(host.tray.messages) == 1
+    assert "Whisper" in host.tray.messages[0]
+    assert host.tr("engine.not_installed") in host.tray.messages[0]
+
+
+def test_a_failed_switch_without_whisper_keeps_the_serving_engine(
+        _no_save, monkeypatch):
+    """Card-452: no Whisper in RAM means no "stays on Whisper" promise."""
+    host, engine = _gigaam_only_host()
+    engine.raises = True
+    monkeypatch.setattr(settings_ops_module.engine_catalog, "probe",
+                        lambda _id: (True, ""))
+
+    host._set_engine_worker("gigaam")
+
+    assert host.cfg["engine"] == "gigaam"
+    assert host.dictation_asr is engine
+    assert _no_save == []
+    assert host.state == STATE_IDLE
+    assert len(host.tray.messages) == 1
+    assert "the checkpoint is unreadable" in host.tray.messages[0]
+    assert "previous engine" in host.tray.messages[0]
+    assert "stays on Whisper" not in host.tray.messages[0]
+
+
+def test_gigaam_only_engine_choices_disable_whisper_with_the_reason():
+    host, _engine = _gigaam_only_host()
+
+    rows = {engine_id: (label, enabled)
+            for engine_id, label, enabled in host.engine_choices()}
+
+    label, enabled = rows["whisper"]
+    assert enabled is False
+    assert host.tr("engine.not_installed") in label
+
+
+def test_a_named_whisper_model_keeps_its_switch_paths(_no_save):
+    """The gates read the empty model, not the engine name (cards-435/449):
+    a config that names a model still switches through the slot as before."""
+    base = {"locale": "en", "language": "en", "engine": "gigaam",
+            "gigaam_model": "v4_rnnt", "model": "large-v3"}
+    whisper = _WhisperEngine()
+    host = _Host(base, asr=None, dictation_asr=_DictationEngine(base))
+    host.live = {}
+    host.tray = _Tray()
+    host.acquire = lambda engine_id, model_id: (
+        host.acquired.append((engine_id, model_id)) or whisper)
+
+    host._set_engine_worker("whisper")
+
+    assert host.cfg["engine"] == "whisper"
+    assert host.acquired == [("whisper", "large-v3")]
+    assert _no_save and _no_save[-1]["engine"] == "whisper"
 
 
 # -- the settings source ----------------------------------------------------
@@ -274,8 +419,9 @@ def test_the_engine_rows_live_on_the_model_tab():
     assert "self.v_engine" in engine
     assert "engine_buttons" in engine
     gigaam = _method(text, "_build_gigaam_block")
-    assert "settings.gigaam_model" in gigaam
+    assert "self.gigaam_name" in gigaam
     assert "self.v_gigaam" in gigaam
+    assert "self._refresh_gigaam_row" in gigaam
 
 
 def test_the_engine_switch_goes_through_the_service():
@@ -285,9 +431,12 @@ def test_the_engine_switch_goes_through_the_service():
 
 
 def test_the_checkpoint_choice_goes_through_the_service():
-    pick = _method(_source(), "_on_gigaam_model_pick")
-    assert "set_gigaam_model" in pick
-    assert "self.v_gigaam" in pick
+    pick = _method(_source(), "_on_language_model_pick")
+    assert "_download_language_model" in pick
+    assert "_select_language_model" in pick
+    select = _method(_source(), "_select_language_model")
+    assert "set_gigaam_model" in select
+    assert "gigaam_model" in select
 
 
 def test_save_redraws_the_rows_for_the_saved_language():
@@ -302,6 +451,8 @@ def test_the_service_exposes_the_gated_checkpoint_switch():
     assert "save(self.cfg)" in worker
     assert "notify.gigaam_model_failed" in worker
     assert "engine_catalog.GIGAAM" in worker
+    # The switch runs through the shared engine slot (card-435).
+    assert "self.acquire(" in worker
 
 
 # -- the labels -------------------------------------------------------------
@@ -317,6 +468,23 @@ def test_the_reason_for_a_blocked_language_is_exact():
     assert _catalog("ru")["settings.lang_blocked"] == RU_LANG_BLOCKED
     assert _catalog("en")["settings.lang_blocked"] == (
         "GigaAM understands ru and en")
+
+
+def test_engines_note_names_one_entry_point():
+    from settings_window import engines_note
+
+    text = engines_note(
+        8787, ["gigaam", "whisper"],
+        lambda engine_id: {"gigaam": "GigaAM", "whisper": "Whisper"}[engine_id])
+
+    assert "GigaAM" in text and "Whisper" in text
+    assert "http://127.0.0.1:8787/v1" in text
+    assert text.count("http://") == 1
+    assert "/gigaam/v1" not in text and "/whisper/v1" not in text
+
+    alone = engines_note(8787, ["whisper"], lambda _engine_id: "Whisper")
+
+    assert alone == "Whisper - http://127.0.0.1:8787/v1"
 
 
 def test_the_language_note_says_the_language_is_shared():
@@ -488,19 +656,19 @@ def test_a_pending_switch_keeps_the_mark_while_the_engine_loads(make_tab):
     assert tab._engine_pending == ""
 
 
-def test_gigaam_narrows_the_language_menu_with_the_reason(make_tab):
+def test_gigaam_narrows_the_language_menu_to_the_checkpoint_set(make_tab):
     tab = make_tab({**EN_CFG, "language": "ru", "engine": "gigaam"}, BOTH)
 
     labels = _labels(tab.lang_menu)
     states = _states(tab.lang_menu)
 
-    assert len(labels) == len(config.LANGS)
-    # LANGS opens with en, ru, uk: only the first two stay reachable.
-    assert states[:2] == ["normal", "normal"]
-    assert states[2] == "disabled"
-    assert "GigaAM understands ru and en" in labels[2]
-    assert str(tab.lang_menu.entrycget(0, "label")).endswith("English")
-    assert RU_LANG_BLOCKED not in labels[2]      # the catalog is localized
+    # Card-433: the menu is exactly the checkpoint's set (v4 takes ru+en),
+    # not LANGS with the rest disabled -- the wider tags belong to
+    # Multilingual-v2 and are checked in test_settings_models.py.
+    assert len(labels) == 2
+    assert states == ["normal", "normal"]
+    assert any(label.endswith(config.LANG_NAMES["ru"]) for label in labels)
+    assert any(label.endswith(config.LANG_NAMES["en"]) for label in labels)
     assert "ru and en" in tab.lang_note.cget("text")
 
 
@@ -519,25 +687,24 @@ def test_a_blocked_language_is_never_picked(make_tab):
     assert tab.v_lang.get() == before
 
 
-def test_the_checkpoint_row_is_live_only_on_gigaam(make_tab):
-    off = make_tab({**EN_CFG, "language": "en", "engine": "whisper"}, BOTH)
-    assert str(off.gigaam_menu.cget("state")) == "disabled"
-    assert off.gigaam_hint.text == off.tr("settings.gigaam_off")
+def test_the_gigaam_row_is_live_whatever_the_dictation_engine(make_tab):
+    # The checkpoint chooser belongs to the language-model block (card-457):
+    # it manages the inactive engine's model too, so dictation running on
+    # Whisper never disables the GigaAM row.
+    for engine in ("whisper", "gigaam"):
+        tab = make_tab({**EN_CFG, "language": "en", "engine": engine,
+                        "gigaam_model": "v4_ctc"}, BOTH)
+        assert tab.gigaam_name.cget("text") == tab.tr("gigaam.model.v4_ctc")
+        assert (str(tab.language_pickers["gigaam"]["button"].cget("state"))
+                == "normal")
 
-    on = make_tab({**EN_CFG, "language": "en", "engine": "gigaam"}, BOTH)
-    assert str(on.gigaam_menu.cget("state")) == "normal"
-    assert on.gigaam_hint.text == ""
 
-
-def test_the_checkpoint_row_shows_and_asks_for_the_stored_choice(make_tab):
+def test_the_gigaam_block_names_the_stored_choice(make_tab):
     tab = make_tab({**EN_CFG, "language": "en", "engine": "gigaam",
                     "gigaam_model": "v4_ctc"}, BOTH)
 
     assert tab.v_gigaam.get() == tab.tr("gigaam.model.v4_ctc")
-
-    tab.v_gigaam.set(tab.tr("gigaam.model.v4_rnnt"))
-
-    assert tab.svc.gigaam_calls == ["v4_rnnt"]
+    assert tab.gigaam_name.cget("text") == tab.tr("gigaam.model.v4_ctc")
 
 
 def test_a_switch_made_elsewhere_redraws_the_open_tab(make_tab):
@@ -548,7 +715,7 @@ def test_a_switch_made_elsewhere_redraws_the_open_tab(make_tab):
     tab._refresh_dictation_rows()
 
     assert tab.v_engine.get() == "gigaam"
-    assert str(tab.gigaam_menu.cget("state")) == "normal"
+    assert tab.gigaam_name.cget("text") == tab.tr("gigaam.model.v4_rnnt")
     assert _states(tab.lang_menu).count("normal") == 2
     # The open tab is reconfigured, never rebuilt.
     assert tab.engine_box is box

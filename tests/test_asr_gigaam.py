@@ -221,6 +221,42 @@ def test_transcribe_writes_16k_mono_16bit_and_removes_the_file():
         assert not os.path.isfile(path)
 
 
+def test_transcribe_window_writes_a_temp_wav_and_passes_the_language():
+    """The file adapter (card-437) rides the engine's own window decode."""
+    import gigaam_files
+    checked = []
+
+    class WaveCheckingModel:
+        language_embedding = object()  # the checkpoint is language-conditioned
+
+        def __init__(self):
+            self.paths = []
+            self.kwargs = {}
+
+        def transcribe(self, path, **kwargs):
+            self.paths.append(path)
+            self.kwargs = kwargs
+            with wave.open(path, "rb") as handle:
+                checked.append((handle.getnchannels(),
+                                handle.getsampwidth(),
+                                handle.getframerate(),
+                                handle.getnframes()))
+            return _two_heads("one window")
+
+    eng = _engine()
+    eng.model = WaveCheckingModel()
+    adapter = gigaam_files.GigaAMFiles(eng, eng.cfg, FakeLog())
+    window = _audio(5.0)
+
+    text = adapter.transcribe_window(window, "ru")
+
+    assert text == "one window"
+    assert checked == [(1, 2, 16000, int(5.0 * asr_gigaam.SAMPLE_RATE))]
+    assert eng.model.kwargs.get("language") == "ru"
+    for path in eng.model.paths:
+        assert not os.path.isfile(path)
+
+
 def test_heads_take_e2e():
     eng = _engine()
     eng.model = _Model(_two_heads("Privet, mir.", "privet mir"))
@@ -258,8 +294,9 @@ def test_a_take_longer_than_30s_is_cut_into_windows():
 
 def test_foreign_language_is_refused_before_the_model():
     eng = _engine(language="de")  # model None too: the language check wins
-    with pytest.raises(ValueError, match="de"):
+    with pytest.raises(ValueError) as caught:
         eng.transcribe(_audio())
+    assert str(caught.value) == "gigaam v4_rnnt takes ru, en: de"
 
 
 def test_an_unloaded_engine_is_refused_with_a_named_error():
@@ -370,3 +407,100 @@ def test_reload_model_keeps_the_old_on_failure(monkeypatch, tmp_path):
 def test_model_name_names_the_head():
     eng = _engine()
     assert eng.model_name == "gigaam/v4_rnnt"
+
+
+# -- the third checkpoint and its own language set (card-431) --------------
+
+def test_multilingual_checkpoint_is_in_the_catalog():
+    assert "multilingual_v2_rnnt" in asr_gigaam.MODELS
+    assert len(asr_gigaam.languages_for("multilingual_v2_rnnt")) == 21
+    assert "kk" in asr_gigaam.languages_for("multilingual_v2_rnnt")
+    assert asr_gigaam.languages_for("v4_ctc") == ("ru", "en")
+
+
+def test_multilingual_transcribe_passes_the_language_to_the_model():
+    class LanguageModel:
+        """A language-conditioned dual-head model."""
+
+        language_embedding = object()
+
+        def __init__(self):
+            self.calls = []
+
+        def transcribe(self, path, *, language=None):
+            self.calls.append(language)
+            return _head("hello")
+
+    eng = _engine(gigaam_model="multilingual_v2_rnnt", language="kk")
+    eng.model = LanguageModel()
+
+    assert eng.transcribe(_audio()) == "hello"
+    assert eng.model.calls == ["kk"]
+
+
+def test_multilingual_accepts_every_tag():
+    accepted = asr_gigaam.languages_for("multilingual_v2_rnnt")
+    assert len(accepted) == 21
+    for tag in accepted:
+        eng = _engine(gigaam_model="multilingual_v2_rnnt", language=tag)
+        eng.model = _Model(_head("ok"))
+        assert eng.transcribe(_audio()) == "ok"
+
+
+def test_multilingual_foreign_language_names_checkpoint_and_set():
+    eng = _engine(gigaam_model="multilingual_v2_rnnt", language="sv")
+    with pytest.raises(ValueError) as caught:
+        eng.transcribe(_audio())
+
+    message = str(caught.value)
+    assert "multilingual_v2_rnnt" in message
+    assert "sv" in message
+    assert "kk" in message
+
+
+def test_v4_ctc_is_called_without_a_language():
+    class PlainModel:
+        """GigaAMASR: transcribe takes no language keyword."""
+
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, path):
+            self.calls += 1
+            return _head("plain")
+
+    eng = _engine(gigaam_model="v4_ctc", language="ru")
+    eng.model = PlainModel()
+
+    assert eng.transcribe(_audio()) == "plain"
+    assert eng.model.calls == 1
+
+
+def test_multilingual_weights_need_both_tokenizers(tmp_path):
+    (tmp_path / "multilingual_v2_rnnt.ckpt").write_bytes(b"weights")
+    assert asr_gigaam._weights_ready(
+        str(tmp_path), "multilingual_v2_rnnt") is False
+    (tmp_path / "multilingual_v2_rnnt_raw_tokenizer.model").write_bytes(b"t")
+    assert asr_gigaam._weights_ready(
+        str(tmp_path), "multilingual_v2_rnnt") is False
+    (tmp_path / "multilingual_v2_rnnt_e2e_tokenizer.model").write_bytes(b"t")
+    assert asr_gigaam._weights_ready(
+        str(tmp_path), "multilingual_v2_rnnt") is True
+    # v4_ctc ships one head and needs no tokenizer beside the .ckpt.
+    (tmp_path / "v4_ctc.ckpt").write_bytes(b"weights")
+    assert asr_gigaam._weights_ready(str(tmp_path), "v4_ctc") is True
+
+
+def test_multilingual_partial_drop_removes_every_checkpoint_file(tmp_path):
+    for name in asr_gigaam.weight_files("multilingual_v2_rnnt"):
+        (tmp_path / name).write_bytes(b"x")
+    (tmp_path / "v4_ctc.ckpt").write_bytes(b"another checkpoint")
+    log = FakeLog()
+
+    asr_gigaam._drop_partial(str(tmp_path), "multilingual_v2_rnnt", log)
+
+    assert not any((tmp_path / name).exists()
+                   for name in asr_gigaam.weight_files(
+                       "multilingual_v2_rnnt"))
+    assert (tmp_path / "v4_ctc.ckpt").exists()
+    assert log.lines == []

@@ -5,6 +5,7 @@ import time
 import wave
 
 import pytest
+
 from vibeforma import util
 
 

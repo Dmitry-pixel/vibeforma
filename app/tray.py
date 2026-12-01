@@ -3,6 +3,8 @@ import contextlib
 import logging
 import os
 
+import engine_catalog
+import model_catalog
 import pystray
 import updater
 from config import LANG_NAMES, MODELS
@@ -158,11 +160,21 @@ class Tray:
             self.service.tr("tray.no_devices"), None, enabled=False)]
 
     def _models_submenu(self):
+        # Both engines' active models are named here (card-457): Whisper by
+        # its catalog name, GigaAM by the checkpoint the config pins, each
+        # marked with a bullet on the one that dictation would load.
         items = []
         for m in MODELS:
             mark = "•  " if self.service.current_model() == m else ""
             items.append(pystray.MenuItem(
                 mark + m, lambda *a, n=m: self.service.set_model(n)))
+        items.append(pystray.Menu.SEPARATOR)
+        active = str(self.service.cfg.get("gigaam_model") or "")
+        for entry in model_catalog.for_engine(engine_catalog.GIGAAM):
+            mark = "•  " if entry.id == active else ""
+            items.append(pystray.MenuItem(
+                mark + self.service.tr("gigaam.model." + entry.id),
+                lambda *a, n=entry.id: self.service.set_gigaam_model(n)))
         return items
 
     def _engines_submenu(self):

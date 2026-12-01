@@ -2,8 +2,9 @@
 
 Whisper's ``initial_prompt`` seeds the first window with the language preset;
 a language missing from ``PROMPT_PRESETS`` silently dictates without
-punctuation. The key set is compared by name against the UI language menu
-(``config.LANG_NAMES``), so dropping any one language fails the test.
+punctuation. The key set is compared by name against the menu
+(``config.LANGS`` - ``LANG_NAMES`` now also names the GigaAM-only languages,
+card-431), so dropping any one menu language fails the test.
 """
 import re
 
@@ -11,7 +12,7 @@ import asr
 import config
 import pytest
 
-MENU_LANGUAGES = set(config.LANG_NAMES) - {"auto"}
+MENU_LANGUAGES = set(config.LANGS) - {"auto"}
 
 # Languages whose writing system is distinctive enough to check mechanically;
 # Latin-script presets are left to the human verdict.

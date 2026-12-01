@@ -6,8 +6,9 @@ dependency of this venv (it pins wheels that have no Python 3.14 build), so
 presence is decided at read time by ``importlib.util.find_spec``, never by a
 guess, and every refusal carries its reason key for the UI to localize.
 
-Only dictation reads this registry: files, the HTTP API, the history retry
-and the model manager stay on Whisper (card-385).
+Dictation and the HTTP API read this registry: the API's active engine uses
+the same package probe for availability, while files, history retry and the
+model manager stay on Whisper (card-385, card-428, card-458).
 """
 from __future__ import annotations
 
@@ -19,8 +20,31 @@ from typing import Any
 WHISPER = "whisper"
 GIGAAM = "gigaam"
 DEFAULT_ENGINE = WHISPER
-# GigaAM v4 is trained for these two; a pinned other language never reaches it.
-GIGAAM_LANGUAGES = ("ru", "en")
+# The checkpoints the package ships, and the languages each was trained for.
+# The set belongs to the checkpoint: v4 understands Russian and English, and
+# Multilingual-v2 understands twenty-one languages. A pinned language outside
+# the loaded checkpoint's set never reaches it (card-431).
+GIGAAM_MODELS = ("v4_rnnt", "v4_ctc", "multilingual_v2_rnnt")
+DEFAULT_GIGAAM_MODEL = "v4_rnnt"
+GIGAAM_MODEL_LANGUAGES: dict[str, tuple[str, ...]] = {
+    "v4_rnnt": ("ru", "en"),
+    "v4_ctc": ("ru", "en"),
+    "multilingual_v2_rnnt": (
+        "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy",
+        "ro", "tk", "az", "tg", "de", "it", "nl", "pl", "pt", "tt",
+    ),
+}
+
+
+def gigaam_languages(model_id: object = None) -> tuple[str, ...]:
+    """The languages one checkpoint takes; ``None`` means the default one.
+
+    An unknown id answers an empty tuple: the code knows no such checkpoint,
+    so it never guesses a wider set for it.
+    """
+    if model_id is None:
+        model_id = DEFAULT_GIGAAM_MODEL
+    return GIGAAM_MODEL_LANGUAGES.get(str(model_id), ())
 
 
 @dataclass(frozen=True)
@@ -33,7 +57,9 @@ class Engine:
 
 ENGINES = (
     Engine(WHISPER, "engine.whisper", (), ()),
-    Engine(GIGAAM, "engine.gigaam", GIGAAM_LANGUAGES, ("gigaam", "torch")),
+    # The default checkpoint's set; the loaded one decides at read time.
+    Engine(GIGAAM, "engine.gigaam", gigaam_languages(),
+           ("gigaam", "torch")),
 )
 
 
@@ -68,18 +94,25 @@ def probe(engine_id: str,
     return True, ""
 
 
-def supports_language(engine_id: str, language: object) -> bool:
+def supports_language(engine_id: str, language: object,
+                      model: object = None) -> bool:
     """Whether this engine recognizes the pinned language.
 
-    An empty ``languages`` covers every entry of ``config.LANGS``. An
-    unknown engine supports nothing: its id already fell back to Whisper.
+    GigaAM's set comes from the checkpoint named by ``model`` (``None`` is
+    the default checkpoint), so the same engine takes two languages on v4
+    and twenty-one on Multilingual-v2. An empty ``languages`` covers every
+    entry of ``config.LANGS``. An unknown engine supports nothing: its id
+    already fell back to Whisper.
     """
     engine = get(engine_id)
     if engine is None:
         return False
+    code = str(language or "").strip().lower()
+    if engine.id == GIGAAM:
+        return code in gigaam_languages(model)
     if not engine.languages:
         return True
-    return str(language or "").strip().lower() in engine.languages
+    return code in engine.languages
 
 
 def choose(cfg: dict[str, Any],
@@ -99,7 +132,8 @@ def choose(cfg: dict[str, Any],
     ok, reason = probe(wanted)
     if not ok:
         return WHISPER, reason
-    if not supports_language(wanted, (cfg or {}).get("language")):
+    if not supports_language(wanted, (cfg or {}).get("language"),
+                             (cfg or {}).get("gigaam_model")):
         return WHISPER, "engine.reason.language"
     return wanted, ""
 

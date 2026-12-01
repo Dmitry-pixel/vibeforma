@@ -21,6 +21,7 @@ from typing import Any
 
 import hallucination
 import model_catalog
+import model_store
 import numpy as np
 from config import (
     MODELS_DIR,
@@ -30,6 +31,7 @@ from config import (
 )
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 from transcript import Segment, Word, words_text
+
 from vibeforma import streams
 
 try:  # faster-whisper >= 1.1 ships the batched wrapper; older builds do not
@@ -279,6 +281,24 @@ class ModelDownloadError(Exception):
         super().__init__(f"model {model} did not download: {reason}")
 
 
+class ModelSlotTaken(ModelDownloadError):
+    """The first download is refused: the model slots on disk are full.
+
+    The store's ``SlotTaken`` carries the machine code and reason; this class
+    keeps them, so the service words a full disk as a slot refusal, not as a
+    network failure (card-455).
+    """
+
+    code = "slot_taken"
+
+    def __init__(self, model: str, slot: model_store.SlotTaken) -> None:
+        self.reason = slot.reason
+        self.engine = slot.engine
+        self.occupant = slot.occupant
+        self.advice = slot.advice
+        super().__init__(model, str(slot))
+
+
 def check_model(requested: str, cfg_model: str) -> str:
     """Validate a job's ``model`` field against the one installed engine.
 
@@ -376,6 +396,20 @@ def decode_audio_file(path: str, log: logging.Logger | None = None,
         log.debug("Decoded %s: %.3f s, %d bytes", path, duration, audio.nbytes)
     return audio, duration
 
+
+def audio_windows(samples: int, block_s: float) -> list[tuple[int, int]]:
+    """The file cut into blocks: (start, end) sample pairs, no overlap.
+
+    One windowing for both file engines: Whisper passes ``FILE_CHUNK_S``,
+    the GigaAM adapter (``gigaam_files``) passes ``GIGAAM_CUE_S``. The last
+    block ends at the sample count, so a block edge never repeats or drops
+    audio; a shorter tail file is one block, not two.
+    """
+    block_samples = max(1, int(block_s * TARGET_RATE))
+    total = max(0, int(samples))
+    return [(offset, min(offset + block_samples, total))
+            for offset in range(0, total, block_samples)]
+
 # Offline-first runtime: a cached model loads with no network; the network is
 # used only for the first download of a model that is nowhere on disk.
 
@@ -385,7 +419,7 @@ def decode_audio_file(path: str, log: logging.Logger | None = None,
 _repo_id = model_catalog.repo_id
 
 # Dictation presets per pinned language: punctuation + capitalization hints.
-# One entry per language of the menu (config.LANG_NAMES, no "auto"), each
+# One entry per language of the menu (config.LANGS, no "auto"), each
 # written in that language; tests/test_prompt_presets.py fails on a missing
 # language by name. User-specific terms go to config.json "hotwords", never
 # into the repo.
@@ -560,7 +594,10 @@ def _resolve_model(name, log):
     The first-time download lands in a temporary folder inside ``MODELS_DIR``
     and moves into ``models/<name>`` only after it validates: an interrupted
     one leaves nothing the next start could mistake for a model, and its
-    failure is a ``ModelDownloadError`` naming the model.
+    failure is a ``ModelDownloadError`` naming the model. The fresh download
+    first asks the store's slots (card-455): a full pair refuses with
+    ``ModelSlotTaken`` before a byte, the shared cache and a usable local
+    folder never refuse.
     """
     folder = _model_path(name)
     if folder is not None:
@@ -584,6 +621,12 @@ def _resolve_model(name, log):
         streams.quiet_hub_progress()
         snapshot_download(repo, local_files_only=True)
         return name, True   # already in the shared HF cache
+    entry = model_catalog.by_id(name)
+    if entry is not None:
+        try:
+            model_store.check_slot(entry, MODELS_DIR)
+        except model_store.SlotTaken as slot:
+            raise ModelSlotTaken(name, slot) from slot
     os.makedirs(MODELS_DIR, exist_ok=True)
     log.info("Downloading model %s to %s (first-time install)", name, local)
     from huggingface_hub import snapshot_download
@@ -1395,8 +1438,7 @@ class ASR:
                 for offset in range(first, last, block_samples):
                     pieces.append((offset, min(offset + block_samples, last)))
         else:
-            pieces = [(offset, min(offset + block_samples, samples))
-                      for offset in range(0, samples, block_samples)]
+            pieces = audio_windows(samples, FILE_CHUNK_S)
         blocks = len(pieces)
         size = self._batch_size(batch_size)
         use_batched = bool(batched)

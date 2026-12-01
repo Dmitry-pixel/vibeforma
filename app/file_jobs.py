@@ -14,6 +14,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,26 @@ class FilePathError(ValueError):
 
 class NoMediaFiles(ValueError):
     """The folder holds no supported audio or video file."""
+
+
+# The named file-mode refusals. The reason string is an address, not prose:
+# Service.file_mode_refusal() answers with it, the tray and the CLI channel
+# spell it out, /jobs serves it (card-450), and card-437 is the one that
+# clears it for a GigaAM checkpoint (card-449).
+WHISPER_NOT_INSTALLED = "whisper_not_installed"
+
+
+class FileModeUnavailable(Exception):
+    """File mode cannot run here; ``reason`` is the named cause.
+
+    A file needs a file engine: Whisper, or a GigaAM checkpoint on disk
+    (card-437). An install with neither never gets a queue that could only
+    fail: the reason travels with the refusal instead.
+    """
+
+    def __init__(self, reason: str, message: str = "") -> None:
+        super().__init__(message or reason)
+        self.reason = reason
 
 
 def _drive_type(path: str) -> int:
@@ -287,6 +308,7 @@ class FileJob:
     id: str
     source: str
     language: str = ""
+    engine: str = ""         # what runs it (card-437): whisper or gigaam
     model: str = ""          # what the caller asked for (status only)
     engine_model: str = ""   # what actually ran; metadata reports this
     formats: list[str] = field(default_factory=list)
@@ -299,7 +321,11 @@ class FileJob:
     prompt: str = ""
     word_timestamps: bool | None = None
     clip_timestamps: str = ""
+    # What the engine could not honor, by name (card-437): an honest job
+    # says so instead of pretending the option ran.
+    warnings: list[str] = field(default_factory=list)
     error: str | None = None
+    reason: str = ""         # the named refusal of a failed run, "" or code
     duration: float = 0.0
     outputs: list[str] = field(default_factory=list)
     temporary: bool = False
@@ -339,11 +365,18 @@ class FileBatch:
 class FileJobs:
     """The queue behind every file entrance: tray, CLI and HTTP job API."""
 
-    def __init__(self, cfg: dict[str, Any], asr: Any, log: logging.Logger, *,
+    def __init__(self, cfg: dict[str, Any],
+                 engine_factory: Callable[[str, str], Any],
+                 log: logging.Logger, *,
                  on_event: Any = None, on_batch_event: Any = None,
                  clock: Any = None) -> None:
         self.cfg = cfg
-        self.asr = asr
+        # The holder's seam (card-435, card-437): the queue keeps no engine.
+        # One job names its engine and model, takes the slot's object when it
+        # starts and runs on it to the end, so a switch never leaves a job on
+        # a foreign checkpoint and different jobs may run on different
+        # engines one after another.
+        self.engine_factory = engine_factory
         self.log = log
         self.on_event = on_event
         self.on_batch_event = on_batch_event
@@ -361,7 +394,37 @@ class FileJobs:
         self._worker.start()
 
     # -- public ---------------------------------------------------------
+    def _resolve_model(self, engine: str | None,
+                       model: str) -> tuple[str, str, str]:
+        """The job's engine, requested model and engine-model line.
+
+        The default is the config's engine and its active model (card-437);
+        one job runs one engine. Whisper keeps the old rule: ``check_model``
+        accepts the installed model's aliases only and never switches it. A
+        GigaAM id is the catalog's or nothing: the queue refuses an unknown
+        checkpoint here, so a wrong word is this request's error, not a job
+        that could only fail; the weights themselves are the run's named
+        refusal (``gigaam_files``), never a download.
+        """
+        import engine_catalog
+        wanted = str(engine or self.cfg.get("engine")
+                     or engine_catalog.DEFAULT_ENGINE).strip().lower()
+        if wanted == engine_catalog.GIGAAM:
+            import model_files
+            name = model_files.canonical(str(
+                model or self.cfg.get("gigaam_model")
+                or engine_catalog.DEFAULT_GIGAAM_MODEL).strip())
+            if name not in engine_catalog.GIGAAM_MODELS:
+                raise ValueError(f"unknown gigaam model: {name}")
+            return wanted, name, f"{engine_catalog.GIGAAM}/{name}"
+        if engine_catalog.get(wanted) is None:
+            raise ValueError(f"unknown engine: {wanted}")
+        import asr as asr_mod
+        requested = asr_mod.check_model(model, str(self.cfg.get("model") or ""))
+        return wanted, requested, self._engine_model()
+
     def submit(self, source: str, *, language: str = "", model: str = "",
+               engine: str | None = None,
                formats: list[str] | None = None, force: bool = False,
                out: str = "", temporary: bool = False,
                prompt: str = "", word_timestamps: bool | None = None,
@@ -372,6 +435,9 @@ class FileJobs:
         ``trusted`` is the tray dialog: the person picked the file, so the
         ``file_roots`` restriction does not apply. Every agent-named path
         goes through ``resolve_source``.
+
+        ``engine`` and ``model`` name what runs the job (card-437); empty
+        is the config's engine and its active model.
 
         ``prompt``, ``word_timestamps`` and ``clip_timestamps`` are the
         agent contract: an explicit prompt replaces the configured one for
@@ -408,10 +474,10 @@ class FileJobs:
         import asr as asr_mod
         clip = asr_mod.format_clip_timestamps(
             asr_mod.parse_clip_timestamps(clip_timestamps))
-        requested = asr_mod.check_model(model, str(self.cfg.get("model") or ""))
+        wanted, requested, engine_model = self._resolve_model(engine, model)
         job = FileJob(id=uuid.uuid4().hex[:16], source=resolved,
-                      language=str(language or ""), model=requested,
-                      engine_model=self._engine_model(),
+                      language=str(language or ""), engine=wanted,
+                      model=requested, engine_model=engine_model,
                       formats=names, force=bool(force), out=resolve_out(out),
                       temporary=bool(temporary), created_at=self.clock(),
                       prompt=str(prompt or ""),
@@ -429,7 +495,8 @@ class FileJobs:
         return job
 
     def submit_folder(self, folder: str, *, language: str = "",
-                      model: str = "", formats: list[str] | None = None,
+                      model: str = "", engine: str | None = None,
+                      formats: list[str] | None = None,
                       out: str = "", recursive: bool = False,
                       force: bool = False, trusted: bool = False) -> FileBatch:
         """Queue every supported file under a folder as one batch.
@@ -438,14 +505,15 @@ class FileJobs:
         before the worker sees anything: an empty folder is refused at once,
         a bad file becomes its own error job, and the rest of the batch goes
         on. No second worker is created — the children are ordinary queue
-        entries, so the FIFO and the one-running rule hold unchanged.
+        entries, so the FIFO and the one-running rule hold unchanged. One
+        folder pass names one engine and model (card-437): the children are
+        the same file jobs the single entrance makes.
         """
         names = [str(f).lower() for f in (formats or ["srt"])]
         for name in names:
             if name not in transcript.FORMATS:
                 raise ValueError(f"unknown format: {name}")
-        import asr as asr_mod
-        requested = asr_mod.check_model(model, str(self.cfg.get("model") or ""))
+        wanted, requested, engine_model = self._resolve_model(engine, model)
         resolved = resolve_folder(folder,
                                   list(self.cfg.get("file_roots") or []),
                                   trusted=trusted)
@@ -463,14 +531,14 @@ class FileJobs:
                           language=str(language or ""), formats=names,
                           force=bool(force), total=len(found),
                           created_at=self.clock())
-        engine = self._engine_model()
         limit_mb = int(self.cfg.get("file_max_mb") or 0)
         occupied: dict[str, str] = {}
         jobs: list[FileJob] = []
         for source, relative in found:
             job = FileJob(id=uuid.uuid4().hex[:16], source=source,
-                          language=batch.language, model=requested,
-                          engine_model=engine, force=batch.force,
+                          language=batch.language, engine=wanted,
+                          model=requested, engine_model=engine_model,
+                          force=batch.force,
                           out=out_dir, batch_id=batch.id, relative=relative,
                           created_at=self.clock())
             try:
@@ -816,9 +884,14 @@ class FileJobs:
         """A dictation outranks every file job, including one not started."""
         return self._dictation.is_set()
 
-    def _engine_model(self) -> str:
-        """The model actually loaded; a request never changes it."""
-        name = str(getattr(self.asr, "model_name", "") or "")
+    def _engine_model(self, engine: Any = None) -> str:
+        """The model that runs: the job's engine once it is taken.
+
+        Before the worker takes one this names what the slot will be asked for
+        - the config's model - and a request never changes either of them.
+        """
+        name = (str(getattr(engine, "model_name", "") or "")
+                if engine is not None else "")
         return name or str(self.cfg.get("model") or "")
 
     def _next_job(self) -> FileJob | None:
@@ -869,9 +942,26 @@ class FileJobs:
         word_ts = (bool(job.word_timestamps)
                    if job.word_timestamps is not None
                    else bool(self.cfg.get("file_word_timestamps", False)))
+        import engine_catalog
+        if str(job.engine or "").strip().lower() == engine_catalog.GIGAAM:
+            # The whisper-only options are not invented for GigaAM (card-437):
+            # the job says by name what it does not have, the run proceeds
+            # without them, and the subtitle cues are the window bounds.
+            if word_ts:
+                job.warnings.append("word_timestamps_unavailable")
+                word_ts = False
+            if job.prompt:
+                job.warnings.append("prompt_unavailable")
+            if job.clip_timestamps:
+                job.warnings.append("clip_timestamps_unavailable")
         try:
             limit = float(self.cfg.get("file_max_s") or 0.0)
-            stream = self.asr.transcribe_file(
+            engine = self.engine_factory(job.engine, job.model)
+            if engine is None:
+                raise RuntimeError(f"no file engine for the job: "
+                                   f"{job.engine or 'whisper'}")
+            job.engine_model = self._engine_model(engine)
+            stream = engine.transcribe_file(
                 job.source,
                 language=job.language or None,
                 word_timestamps=word_ts,
@@ -906,6 +996,10 @@ class FileJobs:
         except Exception as e:  # noqa: BLE001 - a failed job is recorded, never fatal
             job.state = CANCELLED if job.state == CANCELLED else ERROR
             job.error = None if job.state == CANCELLED else str(e)
+            if job.state != CANCELLED:
+                # A named refusal travels as a code, not only prose: the
+                # window and /jobs localize or show the address by it.
+                job.reason = str(getattr(e, "reason", "") or "")
             job.finished_at = self.clock()
             self.log.warning("File job %s failed: %s", job.id, e)
         finally:

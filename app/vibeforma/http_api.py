@@ -24,12 +24,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
+import engine_catalog
 from config import (
     CONFIG_PATH,
     DATA_DIR,
     ENTRY_PATH,
     INSTALL_DIR,
-    LANG_NAMES,
+    LANGS,
     LAUNCHER_PATH,
     LOG_DIR,
     MODELS,
@@ -37,7 +38,7 @@ from config import (
     VERSION,
 )
 
-from . import STATE_IDLE, STATE_PROCESSING
+from . import STATE_IDLE, STATE_PROCESSING, api_engines
 from .pipe import pipe_name
 
 HTTP_MAX_BODY = 10 * 1000 * 1000   # bytes accepted for one request
@@ -54,6 +55,66 @@ FILE_CONTENT_TYPES = {
     "srt": "text/plain; charset=utf-8",
     "vtt": "text/vtt; charset=utf-8",
 }
+
+
+def _query_text(query: dict[str, list[str]], key: str,
+                default: str = "") -> str:
+    """One query value, stripped; the API does not repeat a key."""
+    values = query.get(key) or []
+    return str(values[0] if values else default).strip()
+
+
+def _legacy_refusal(path: str, cfg: dict[str, Any],
+                    ) -> api_engines.EngineRefusal | None:
+    """The named refusal for an address the one API retired (card-458).
+
+    ``/whisper/v1`` and ``/gigaam/v1`` (and their roots) are the old channels:
+    ``api_retired`` names the one address ``/v1``. ``/whisper/<model>/v1`` and
+    ``/gigaam/<model>/v1`` named a checkpoint per connection: the answer is
+    ``model_not_selectable``. Anything else under those roots was never a
+    route and stays today's 404.
+    """
+    parts = [p for p in str(path or "").split("/") if p]
+    if not parts:
+        return None
+    engine = parts[0].strip().lower()
+    if engine not in (api_engines.WHISPER, api_engines.GIGAAM):
+        return None
+    rest = parts[1:]
+    if not rest:
+        return None
+    if rest[0].strip().lower() == "v1":
+        return api_engines.api_retired(cfg)
+    if len(rest) == 1 and rest[0].strip().lower() == "transcribe":
+        return api_engines.api_retired(cfg)
+    if len(rest) >= 2 and rest[1].strip().lower() == "v1":
+        return api_engines.model_not_selectable(cfg)
+    return None
+
+
+def _gigaam_language(value: object) -> str:
+    """The language GigaAM is asked for: auto and empty mean English."""
+    lang = str(value or "").strip().lower()
+    if not lang or lang == "auto":
+        return "en"
+    return lang
+
+
+def _check_gigaam_language(language: str, cfg: dict[str, Any]) -> None:
+    """Refuse a language the active checkpoint was not trained for.
+
+    The checkpoint is the config's own (card-458): a request has no model to
+    name, so the language gate always reads the active GigaAM model.
+    """
+    name = api_engines.gigaam_model(cfg)
+    if name and engine_catalog.supports_language(api_engines.GIGAAM,
+                                                 language, name):
+        return
+    accepted = engine_catalog.gigaam_languages(name)
+    raise api_engines.EngineRefusal(
+        400, "engine_language_unsupported", api_engines.GIGAAM,
+        "language",
+        f"GigaAM {name} takes {', '.join(accepted)}: {language}")
 
 
 class _LoopbackServer(ThreadingHTTPServer):
@@ -108,6 +169,8 @@ def publish_location(log: Any = None, *, port: int | None = None,
     protected by its own DACL, and the HTTP token stays in config.json.
     ``port`` is the port the listener actually bound (a busy preferred port
     falls back to a free one), and ``api`` is ``on``, ``off`` or ``error``.
+    With the API on it names the one entry point (card-458): ``base_url``,
+    the active engine and model, and ``engines[]`` as a reference.
     ``pipe`` and ``file_mode: true`` appear only once the channel is actually
     listening; before that the file says ``file_mode: false`` and names no
     pipe, so a harness never calls a channel that does not exist yet.
@@ -130,7 +193,7 @@ def publish_location(log: Any = None, *, port: int | None = None,
         "updated": int(time.time()),
         "file_mode": bool(pipe_started),
         "formats": list(FILE_FORMATS),
-        "languages": list(LANG_NAMES),
+        "languages": list(LANGS),
         "max_file_mb": _int_limit(cfg.get("file_max_mb"), 4096),
         "max_file_s": _int_limit(cfg.get("file_max_s"), 6 * 3600),
         "max_sync_s": _int_limit(cfg.get("file_max_sync_s"), 900),
@@ -141,6 +204,19 @@ def publish_location(log: Any = None, *, port: int | None = None,
         payload["port"] = int(port)
     if api is not None:
         payload["api"] = str(api)
+    if api == "on":
+        # One entry point (card-458): the active engine and model every
+        # request works with, and the engines that can answer now as a
+        # reference. An engine that would only refuse is never promised.
+        engine, model = api_engines.active_pair(cfg)
+        payload["active_engine"] = engine
+        payload["active_model"] = model
+        if port is not None:
+            payload["base_url"] = api_engines.api_base_url(int(port))
+        payload["engines"] = [
+            api_engines.engine_entry(cfg, engine_id)
+            for engine_id in api_engines.available(cfg)
+        ]
     try:
         path = Path(target)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +326,20 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
     # One guard for the rate slot and the idle->processing transition: the
     # check and the claim happen as one step, before any body is read.
     call_slot = threading.Lock()
+    # The listener's real port is known only after the bind; the lazy-build
+    # callback reads it from here, never from the configured value.
+    bound = {"port": 0}
+
+    def publish_engines(_engine_id: str) -> None:
+        """A lazy GigaAM build makes a channel real: refresh location.json."""
+        publish_location(log, port=bound["port"], api="on", cfg=cfg,
+                         pipe_started=getattr(svc, "pipe", None) is not None)
+
+    # One lazy registry per listener: it resolves the active engine and model
+    # from the config alone (card-458); the engines themselves live in the
+    # service's slots, one model per engine in memory, shared with dictation.
+    registry = api_engines.ApiEngines(cfg, svc, log,
+                                      on_built=publish_engines)
 
     def max_mb() -> int:
         try:
@@ -273,9 +363,13 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
         return getattr(svc, "file_jobs", None)
 
     def actual_model() -> str:
-        """The model that actually runs; a request never changes it."""
-        name = str(getattr(getattr(svc, "asr", None), "model_name", "") or "")
-        return name or str(cfg.get("model") or "")
+        """The model the active engine runs; a request never changes it."""
+        engine, model = api_engines.active_pair(cfg)
+        if engine == api_engines.WHISPER:
+            name = str(getattr(getattr(svc, "asr", None), "model_name", "")
+                       or "")
+            return name or model
+        return model
 
     def set_state(state: str) -> None:
         setter = getattr(svc, "_set_state", None)
@@ -287,24 +381,65 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
     def service_idle() -> bool:
         return str(getattr(svc, "state", "")) == STATE_IDLE
 
+    def has_dictation_engine() -> bool:
+        """Whether at least one channel can answer (card-450).
+
+        Readiness is no longer tied to the Whisper holder alone: a GigaAM-only
+        install has a loaded engine and must not look like a perpetual load.
+        """
+        getter = getattr(svc, "dictation_engine", None)
+        if callable(getter):
+            return getter() is not None
+        return (getattr(svc, "dictation_asr", None) is not None
+                or getattr(svc, "asr", None) is not None)
+
+    def file_mode_reason() -> str:
+        """Why file mode is off, by name; "" when it is available (card-449)."""
+        getter = getattr(svc, "file_mode_refusal", None)
+        if not callable(getter):
+            return ""
+        return str(getter() or "")
+
+    def channel_ready() -> bool:
+        """Whether at least one channel can answer now (card-450).
+
+        An engine is loaded (Whisper's holder or a GigaAM dictation slot), and
+        on an install that has a Whisper file mode the queue is up too. A
+        GigaAM-only install has no Whisper queue to wait for, so its loaded
+        channel is ready while the file mode names its own refusal.
+        """
+        if not has_dictation_engine():
+            return False
+        return not (api_engines.whisper_installed(cfg)
+                    and jobs_queue() is None)
+
     def job_payload(job: Any) -> dict[str, Any]:
         requested_words = getattr(job, "word_timestamps", None)
         applied_words = (bool(requested_words)
                          if requested_words is not None
                          else bool(cfg.get("file_word_timestamps", False)))
+        engine = str(getattr(job, "engine", "") or "").strip().lower()
+        if engine == api_engines.GIGAAM:
+            # GigaAM never fakes word timestamps (card-437): the job reports
+            # what actually ran, and the warning names why.
+            applied_words = False
+        active_engine, active_model = api_engines.active_pair(cfg)
         return {
             "id": job.id,
             "state": job.state,
             "progress": round(float(job.progress), 1),
             "source": job.source,
             "language": job.language,
-            "model": job.engine_model or actual_model(),
+            "engine": engine or active_engine,
+            "model": job.engine_model or job.model or active_model,
             "duration_s": round(float(job.duration), 3),
             "segments": len(job.segments),
             "outputs": list(job.outputs),
             "prompt": getattr(job, "prompt", ""),
             "word_timestamps": applied_words,
             "clip_timestamps": getattr(job, "clip_timestamps", ""),
+            "warnings": list(getattr(job, "warnings", []) or []),
+            "reason": str(getattr(job, "reason", "") or ""),
             "error": job.error,
         }
 
@@ -377,9 +512,23 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                              "error": "model is loading"},
                        headers={"Retry-After": "2"})
 
-        def _reject(self, code: int, message: str | None = None) -> None:
-            """Answer without the unread body: drain a small one first, so the
-            client reads the response instead of a connection reset."""
+        def _jobs_refusal(self) -> None:
+            """The file-mode endpoints' answer when there is no queue yet.
+
+            The queue runs on Whisper or on a GigaAM checkpoint the service
+            already holds (card-437). The service's own accessor names a
+            terminal cause (no file engine at all -> the card-449/450
+            refusal); no reason recorded means the engine is still loading,
+            which keeps the retry answer (card-450).
+            """
+            reason = file_mode_reason()
+            if reason:
+                self._json(503, api_engines.whisper_not_installed_refusal().payload())
+                return
+            self._not_ready()
+
+        def _drain_body(self) -> None:
+            """Read a small unread body, so the answer is not lost to a reset."""
             try:
                 length = int(self.headers.get("Content-Length", "0") or 0)
             except ValueError:
@@ -393,6 +542,11 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                         if not chunk:
                             break
                         remaining -= len(chunk)
+
+        def _reject(self, code: int, message: str | None = None) -> None:
+            """Answer without the unread body: drain a small one first, so the
+            client reads the response instead of a connection reset."""
+            self._drain_body()
             self.send_error(code, message)
 
         def _body_file(self, limit: int,
@@ -447,6 +601,19 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 return None
             return path
 
+        def _engines_payload(self) -> dict[str, Any]:
+            """The one entry point, the active pair and the engine reference."""
+            port = int(cast(tuple[str, int],
+                            self.server.server_address)[1])
+            engine, model = api_engines.active_pair(cfg)
+            return {
+                "base_url": api_engines.api_base_url(port),
+                "active_engine": engine,
+                "active_model": model,
+                "engines": [api_engines.engine_entry(cfg, engine_id)
+                            for engine_id in api_engines.available(cfg)],
+            }
+
         # -- GET --------------------------------------------------------
         def do_GET(self) -> None:
             if not self._client_is_local():
@@ -460,8 +627,17 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     self._reject(401, "missing or wrong token")
                     return
                 queue = jobs_queue()
-                ready = queue is not None and getattr(svc, "asr", None) is not None
-                stats = queue.stats() if ready else {}
+                # Readiness follows the loaded engines, not the Whisper
+                # holder alone (card-450): GigaAM loaded is ready.
+                ready = channel_ready()
+                refusal = file_mode_reason()
+                stats = queue.stats() if queue is not None else {}
+                if refusal:
+                    file_mode: Any = refusal
+                elif ready:
+                    file_mode = True
+                else:
+                    file_mode = "loading"
                 self._json(200, {
                     "ok": True,
                     "app": "vibeforma",
@@ -469,10 +645,10 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     "port": int(cast(tuple[str, int],
                                      self.server.server_address)[1]),
                     "version": VERSION,
-                    "model": str(cfg.get("model") or ""),
+                    "model": api_engines.active_pair(cfg)[1],
                     "language": str(cfg.get("language") or ""),
                     "state": str(svc.state),
-                    "file_mode": True if ready else "loading",
+                    "file_mode": file_mode,
                     "model_loading": not ready,
                     "dictation_priority": True,
                     "jobs_running": int(stats.get("jobs_running", 0)),
@@ -483,26 +659,20 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 if not self._authorized():
                     self._reject(401, "missing or wrong token")
                     return
-                queue = jobs_queue()
-                if queue is None or getattr(svc, "asr", None) is None:
+                if not channel_ready():
                     self._not_ready()
                     return
-                stats = queue.stats()
-                self._json(200, {
+                queue = jobs_queue()
+                stats = queue.stats() if queue is not None else {}
+                refusal = file_mode_reason()
+                capabilities_file_mode: Any = refusal if refusal else True
+                payload: dict[str, Any] = {
                     "app": "vibeforma",
                     "version": VERSION,
-                    "file_mode": True,
-                    "word_timestamps": True,
-                    "prompt": True,
-                    "clip_timestamps": True,
-                    "formats": list(FILE_FORMATS),
-                    "models": list(MODELS),
-                    "model": str(cfg.get("model") or ""),
-                    "languages": list(LANG_NAMES),
+                    "file_mode": capabilities_file_mode,
+                    "model": api_engines.active_pair(cfg)[1],
+                    "languages": list(LANGS),
                     "language": str(cfg.get("language") or ""),
-                    "max_file_mb": max_mb(),
-                    "max_file_s": int(cfg.get("file_max_s") or 6 * 3600),
-                    "max_sync_s": max_sync_s(),
                     "dictation_priority": True,
                     "jobs_running": int(stats.get("jobs_running", 0)),
                     "jobs_queued": int(stats.get("jobs_queued", 0)),
@@ -510,7 +680,27 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     "launcher": LAUNCHER_PATH,
                     "python": PYTHON_PATH,
                     "entry": ENTRY_PATH,
-                })
+                    **self._engines_payload(),
+                }
+                # The top-level Whisper file-mode promises ride only when
+                # that engine is installed and active with a live file mode:
+                # a GigaAM-only install describes itself through its own
+                # engine_entry, and an install without Whisper is never
+                # promised Whisper (card-450, card-458).
+                if (not refusal
+                        and api_engines.active_engine(cfg)
+                        == api_engines.WHISPER
+                        and api_engines.whisper_installed(cfg)):
+                    payload["word_timestamps"] = True
+                    payload["prompt"] = True
+                    payload["clip_timestamps"] = True
+                    payload["formats"] = list(FILE_FORMATS)
+                    payload["models"] = list(MODELS)
+                    payload["max_file_mb"] = max_mb()
+                    payload["max_file_s"] = int(cfg.get("file_max_s")
+                                                or 6 * 3600)
+                    payload["max_sync_s"] = max_sync_s()
+                self._json(200, payload)
                 return
             if route.startswith("/jobs/"):
                 self._get_job(route, query)
@@ -529,7 +719,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             result = len(parts) >= 3 and parts[2] == "result"
             queue = jobs_queue()
             if queue is None:
-                self._not_ready()
+                self._jobs_refusal()
                 return
             job = queue.get(job_id)
             if job is None:
@@ -558,19 +748,30 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             if not self._client_is_local():
                 self._reject(403, "host or origin is not local")
                 return
-            route = urllib.parse.urlsplit(self.path).path
-            if route == "/transcribe":
-                self._dictation()
+            parsed = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            if not self._authorized():
+                self._reject(401, "missing or wrong token")
                 return
-            if route == "/v1/audio/transcriptions":
-                self._openai()
+            # The per-engine channels are retired (card-458): the named
+            # refusal comes before any body is read, decoded or queued.
+            legacy = _legacy_refusal(parsed.path, cfg)
+            if legacy is not None:
+                self._drain_body()
+                self._json(legacy.status, legacy.payload())
                 return
-            if route == "/jobs":
+            if parsed.path == "/jobs":
                 self._create_job()
+                return
+            if parsed.path == "/transcribe":
+                self._dictation(query)
+                return
+            if parsed.path == "/v1/audio/transcriptions":
+                self._openai()
                 return
             self._reject(404)
 
-        def _dictation(self) -> None:
+        def _dictation(self, query: dict[str, list[str]]) -> None:
             if not self._authorized():
                 self._reject(401, "missing or wrong X-VibeForma-Token")
                 return
@@ -587,6 +788,25 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 return
             if length > HTTP_MAX_BODY:
                 self._reject(413, "body is larger than 10 MB")
+                return
+            wanted = api_engines.active_engine(cfg)
+            gigaam_lang = _gigaam_language(cfg.get("language"))
+            try:
+                # The engine and the model are settings (card-458): a query
+                # that names either is refused by name, before the body is
+                # read and before the engine slot is reached.
+                if _query_text(query, "engine"):
+                    raise api_engines.engine_not_selectable(cfg)
+                if _query_text(query, "model"):
+                    raise api_engines.model_not_selectable(cfg)
+                registry.check()
+                if wanted == api_engines.GIGAAM:
+                    _check_gigaam_language(gigaam_lang, cfg)
+            except api_engines.EngineRefusal as e:
+                # The refusal comes before the body is read: drain a small
+                # one so the named answer reaches the client, not a reset.
+                self._drain_body()
+                self._json(e.status, e.payload())
                 return
             tmp = ""
             claimed = False
@@ -628,8 +848,12 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     self._json(400, {"ok": False,
                                      "error": f"unusable WAV: {e}"})
                     return
-                text = svc.asr.transcribe(audio)
+                text = registry.transcribe(
+                    audio, gigaam_lang if wanted == api_engines.GIGAAM
+                    else None)
                 self._json(200, {"text": text})
+            except api_engines.EngineRefusal as e:
+                self._json(e.status, e.payload())
             except Exception as e:  # report, never crash the server
                 log.exception("HTTP API error: %s", e)
                 self.send_error(500)
@@ -643,9 +867,6 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
         def _openai(self) -> None:
             if not self._authorized():
                 self._reject(401, "missing or wrong token")
-                return
-            if jobs_queue() is None or getattr(svc, "asr", None) is None:
-                self._not_ready()
                 return
             ctype = self.headers.get("Content-Type") or ""
             body_path = self._body_file(max_mb() * 1024 * 1024, ctype)
@@ -662,13 +883,35 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     self._json(400, {"ok": False,
                                      "error": "file field is missing"})
                     return
-                import asr as asr_mod
-                try:
-                    asr_mod.check_model(_form_text(fields, "model", ""),
-                                        str(cfg.get("model") or ""))
-                except asr_mod.ModelNotInstalled as e:
-                    self._json(400, {"ok": False, "error": str(e)})
+                # The engine and model are settings (card-458): a request
+                # that names either is refused with the active pair, before
+                # any decode, engine acquire or queue.
+                if _form_text(fields, "engine", ""):
+                    self._json(400, api_engines.engine_not_selectable(
+                        cfg).payload())
                     return
+                if _form_text(fields, "model", ""):
+                    self._json(400, api_engines.model_not_selectable(
+                        cfg).payload())
+                    return
+                wanted = api_engines.active_engine(cfg)
+                try:
+                    # The active engine answers or names its state; there is
+                    # no second engine to fall back to (card-458).
+                    registry.check()
+                except api_engines.EngineRefusal as e:
+                    self._json(e.status, e.payload())
+                    return
+                import asr as asr_mod
+                language = _form_text(fields, "language", "")
+                gigaam_lang = _gigaam_language(
+                    language or cfg.get("language"))
+                if wanted == api_engines.GIGAAM:
+                    try:
+                        _check_gigaam_language(gigaam_lang, cfg)
+                    except api_engines.EngineRefusal as e:
+                        self._json(e.status, e.payload())
+                        return
                 prompt = _form_text(fields, "prompt", "")
                 if len(prompt) > PROMPT_MAX_CHARS:
                     self._json(400, {"ok": False,
@@ -699,7 +942,6 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     self._json(400, {"ok": False,
                                      "error": "unknown response_format"})
                     return
-                language = _form_text(fields, "language", "")
                 clip = _form_text(fields, "clip_timestamps", "")
                 try:
                     clip = asr_mod.format_clip_timestamps(
@@ -719,6 +961,35 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                             else bool(cfg.get("file_word_timestamps", False)))
                 if "word" in granularities.lower().split():
                     words_on = True
+                if wanted == api_engines.GIGAAM:
+                    if verbose or fmt not in api_engines.GIGAAM_FORMATS:
+                        self._json(400, api_engines.EngineRefusal(
+                            400, "engine_option_unsupported",
+                            api_engines.GIGAAM, "response_format",
+                            "GigaAM answers json or text only").payload())
+                        return
+                    if clip:
+                        self._json(400, api_engines.EngineRefusal(
+                            400, "engine_option_unsupported",
+                            api_engines.GIGAAM, "clip_timestamps",
+                            "GigaAM has no clip range").payload())
+                        return
+                    if (words_flag is True
+                            or "word" in granularities.lower().split()):
+                        self._json(400, api_engines.EngineRefusal(
+                            400, "engine_option_unsupported",
+                            api_engines.GIGAAM, "word_timestamps",
+                            "GigaAM has no word timestamps").payload())
+                        return
+                if not service_idle():
+                    self._json(409, {"ok": False,
+                                     "error": "dictation in progress"})
+                    return
+                try:
+                    engine = registry.get()
+                except api_engines.EngineRefusal as e:
+                    self._json(e.status, e.payload())
+                    return
                 if not service_idle():
                     self._json(409, {"ok": False,
                                      "error": "dictation in progress"})
@@ -744,29 +1015,45 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                             "job_endpoint": "/jobs",
                         })
                         return
-                    segments = list(svc.asr.transcribe_array(
-                        audio, duration, language=language or None,
-                        initial_prompt=prompt or None, temperature=temperature,
-                        word_timestamps=words_on,
-                        clip_timestamps=clip or None))
-                    meta = {"language": language, "model": actual_model(),
-                            "duration": duration}
-                    if fmt == "json":
-                        if verbose:
-                            from transcript import to_json
-                            self._text(200, to_json(segments, meta),
-                                       FILE_CONTENT_TYPES["json"])
+                    if wanted == api_engines.GIGAAM:
+                        text = registry.transcribe(audio, gigaam_lang)
+                        if fmt == "text":
+                            self._text(200, text,
+                                       "text/plain; charset=utf-8")
                         else:
-                            from transcript import Transcript
-                            self._json(200, {"text": Transcript(segments).text})
-                    elif fmt == "text":
-                        from transcript import Transcript
-                        self._text(200, Transcript(segments).text,
-                                   "text/plain; charset=utf-8")
+                            self._json(200, {"text": text})
                     else:
-                        from transcript import render
-                        self._text(200, render(segments, fmt, meta),
-                                   FILE_CONTENT_TYPES[fmt])
+                        segments = list(engine.transcribe_array(
+                            audio, duration, language=language or None,
+                            initial_prompt=prompt or None,
+                            temperature=temperature,
+                            word_timestamps=words_on,
+                            clip_timestamps=clip or None))
+                        meta = {"language": language,
+                                "model": str(
+                                    getattr(engine, "model_name", "")
+                                    or actual_model()),
+                                "duration": duration}
+                        if fmt == "json":
+                            if verbose:
+                                from transcript import to_json
+                                self._text(200, to_json(segments, meta),
+                                           FILE_CONTENT_TYPES["json"])
+                            else:
+                                from transcript import Transcript
+                                self._json(
+                                    200,
+                                    {"text": Transcript(segments).text})
+                        elif fmt == "text":
+                            from transcript import Transcript
+                            self._text(200, Transcript(segments).text,
+                                       "text/plain; charset=utf-8")
+                        else:
+                            from transcript import render
+                            self._text(200, render(segments, fmt, meta),
+                                       FILE_CONTENT_TYPES[fmt])
+                except api_engines.EngineRefusal as e:
+                    self._json(e.status, e.payload())
                 except Exception as e:  # report, never crash the server
                     log.exception("HTTP file transcription error: %s", e)
                     self._json(500, {"ok": False, "error": str(e)})
@@ -787,6 +1074,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 "multipart/")
             language = ""
             model = ""
+            engine = ""
             formats: list[str] = []
             prompt = ""
             word_ts: bool | None = None
@@ -810,6 +1098,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                         filename, data = fields["file"]
                         language = _form_text(fields, "language", "")
                         model = _form_text(fields, "model", "")
+                        engine = _form_text(fields, "engine", "")
                         formats = [f.strip().lower() for f in
                                    _form_text(fields, "formats", "").replace(
                                        " ", ",").split(",") if f.strip()]
@@ -824,6 +1113,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                         source = str(payload.get("path") or "")
                         language = str(payload.get("language") or "")
                         model = str(payload.get("model") or "")
+                        engine = str(payload.get("engine") or "")
                         formats = [str(f).lower()
                                    for f in payload.get("formats") or []]
                         prompt = str(payload.get("prompt") or "")
@@ -835,6 +1125,14 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             finally:
                 with contextlib.suppress(OSError):
                     os.remove(body_path)
+            # The engine and model are settings (card-458): a job that names
+            # either is refused with the active pair, before the queue.
+            if str(engine or "").strip():
+                self._json(400, api_engines.engine_not_selectable(cfg).payload())
+                return
+            if str(model or "").strip():
+                self._json(400, api_engines.model_not_selectable(cfg).payload())
+                return
             if len(prompt) > PROMPT_MAX_CHARS:
                 self._json(400, {"ok": False,
                                  "error": (f"prompt is longer than "
@@ -846,6 +1144,14 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     asr_mod.parse_clip_timestamps(clip_value))
             except ValueError as e:
                 self._json(400, {"ok": False, "error": str(e)})
+                return
+            # One job runs on the active engine and its model (card-458); an
+            # unavailable one names its state instead of swapping in Whisper.
+            wanted, model = api_engines.active_pair(cfg)
+            try:
+                registry.check()
+            except api_engines.EngineRefusal as e:
+                self._json(e.status, e.payload())
                 return
             if multipart:
                 # The copy sits in the same error boundary as the neighbouring
@@ -888,10 +1194,11 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 if temporary and source:
                     with contextlib.suppress(OSError):
                         os.remove(source)
-                self._not_ready()
+                self._jobs_refusal()
                 return
             try:
                 job = queue.submit(source, language=language, model=model,
+                                   engine=wanted,
                                    formats=formats, temporary=temporary,
                                    prompt=prompt, word_timestamps=word_ts,
                                    clip_timestamps=clip)
@@ -908,7 +1215,11 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 self._json(403 if "root" in str(e) or "allowed" in str(e) else 400,
                            {"ok": False, "error": str(e)})
                 return
-            self._json(202, {"job_id": job.id, "state": job.state},
+            self._json(202, {"job_id": job.id, "state": job.state,
+                             "engine": (str(getattr(job, "engine", "") or "")
+                                        or wanted),
+                             "model": (str(getattr(job, "model", "") or "")
+                                       or model)},
                        headers={"Location": "/jobs/" + job.id})
 
         # -- DELETE -----------------------------------------------------
@@ -931,7 +1242,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             job_id = parts[1]
             queue = jobs_queue()
             if queue is None:
-                self._not_ready()
+                self._jobs_refusal()
                 return
             job = queue.get(job_id)
             if job is None:
@@ -974,5 +1285,6 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             return None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = int(server.server_address[1])
+    bound["port"] = port
     log.info("HTTP API: http://127.0.0.1:%d/ (token required)", port)
     return server

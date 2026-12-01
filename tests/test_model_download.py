@@ -24,6 +24,7 @@ import pytest
 np = pytest.importorskip("numpy")
 
 import asr  # noqa: E402 - asr imports numpy; skip the module first
+
 from vibeforma import settings_ops  # noqa: E402 - the settings seam
 
 # A minimal CTranslate2 header: binary version 6, the model name (length
@@ -162,6 +163,48 @@ def test_a_broken_local_folder_is_downloaded_again(tmp_path, monkeypatch):
     assert asr._model_folder_problem(source) is None
     assert any("downloading again" in line for _level, line in log.lines)
     assert _staging_dirs(models) == []
+
+
+def test_a_full_disk_refuses_the_first_download_before_a_byte(
+        tmp_path, monkeypatch):
+    models = _models_dir(tmp_path, monkeypatch)
+    _write_model(models / "large-v3-turbo")
+    calls = []
+
+    def snapshot_download(repo_id, **kwargs):
+        calls.append((repo_id, kwargs))
+        raise OSError("not in the shared cache")
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", snapshot_download)
+
+    with pytest.raises(asr.ModelDownloadError) as caught:
+        asr._resolve_model("medium", _Log())
+
+    refused = caught.value
+    assert isinstance(refused, asr.ModelSlotTaken)
+    assert refused.code == "slot_taken"
+    assert refused.reason == "engine_has_model"
+    assert "large-v3-turbo" in str(refused)
+    assert "delete large-v3-turbo" in str(refused)
+    assert [kw.get("local_files_only") for _repo, kw in calls] == [True]
+    assert not (models / "medium").exists()
+
+
+def test_a_shared_model_still_loads_with_the_engine_slot_taken(
+        tmp_path, monkeypatch):
+    models = _models_dir(tmp_path, monkeypatch)
+    _write_model(models / "large-v3-turbo")
+
+    def snapshot_download(repo_id, **kwargs):
+        assert kwargs.get("local_files_only")
+        return "already in the shared cache"
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", snapshot_download)
+
+    source, offline = asr._resolve_model("medium", _Log())
+
+    assert (source, offline) == ("medium", True)
+    assert not (models / "medium").exists()
 
 
 def test_the_download_failure_key_speaks_both_languages():

@@ -9,9 +9,10 @@ import time
 import hook
 import pytest
 from config import VERSION
+from vibeforma.service import Service
+
 from vibeforma import app as app_mod
 from vibeforma import status as status_mod
-from vibeforma.service import Service
 
 TEXT = "\u043f\u0440\u0438\u0432\u0435\u0442 hello"   # a data literal in the project language
 

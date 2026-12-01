@@ -26,9 +26,10 @@ np = pytest.importorskip("numpy")
 
 import system_recording  # noqa: E402
 import transcript  # noqa: E402
+from vibeforma.service import Service  # noqa: E402
+
 from vibeforma import STATE_IDLE, STATE_RECORDING  # noqa: E402
 from vibeforma import service as service_mod  # noqa: E402
-from vibeforma.service import Service  # noqa: E402
 
 SAMPLE_RATE = system_recording.SAMPLE_RATE
 FRAME = 512
@@ -437,7 +438,8 @@ def test_stop_queues_the_take_and_writes_txt_and_srt_beside_the_wav(tmp_path):
     jobs = file_jobs.FileJobs({"language": "en", "model": "fake",
                                "file_roots": [], "job_keep_s": 60,
                                "file_word_timestamps": False},
-                              _FakeASR(), svc.log, on_event=events.append)
+                              lambda _engine, _model: _FakeASR(), svc.log,
+                              on_event=events.append)
     svc.file_jobs = jobs
     try:
         svc.stop_recording("manual")

@@ -14,9 +14,10 @@ except Exception:  # noqa: BLE001 - init fails on a host with no audio server
 
 import audio
 import numpy as np
+from vibeforma.service import Service, join_chunks
+
 from vibeforma import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING
 from vibeforma import service as service_mod
-from vibeforma.service import Service, join_chunks
 
 LOG = logging.getLogger("test_continuous")
 SR = audio.SAMPLE_RATE

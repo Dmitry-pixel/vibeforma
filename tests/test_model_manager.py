@@ -19,9 +19,10 @@ import config
 import i18n
 import model_folders
 import pytest
+from vibeforma.settings_ops import SettingsOps
+
 from vibeforma import STATE_IDLE
 from vibeforma import settings_ops as settings_ops_module
-from vibeforma.settings_ops import SettingsOps
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "app" / "settings_window.py"

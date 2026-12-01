@@ -267,7 +267,9 @@ def _jobs(cfg=None, asr=None):
     config = {"language": "ru", "model": "fake", "file_max_mb": 4096,
               "job_keep_s": 3600, "file_roots": [], "file_word_timestamps": False}
     config.update(cfg or {})
-    return file_jobs.FileJobs(config, asr or _SlowASR(), FakeLog())
+    engine = asr or _SlowASR()
+    return file_jobs.FileJobs(config, lambda _engine, _model: engine,
+                              FakeLog())
 
 
 def _wait(job, state="done", timeout=5.0):
@@ -446,7 +448,7 @@ def test_file_jobs_json_metadata_names_the_engine_model(tmp_path):
     source.write_bytes(b"RIFF")
     asr = _SlowASR()
     asr.model_name = "large-v3-turbo"
-    queue = _jobs(asr=asr)
+    queue = _jobs(cfg={"model": "large-v3-turbo"}, asr=asr)
     try:
         job = queue.submit(str(source), model="whisper-1", formats=["json"])
         assert job.model == "whisper-1"
@@ -593,8 +595,9 @@ def test_file_jobs_refuse_paths_outside_the_roots(tmp_path):
     outside.write_bytes(b"RIFF")
     other = tmp_path / "other"
     other.mkdir()
+    engine = _SlowASR()
     queue = file_jobs.FileJobs({"file_roots": [str(other)], "job_keep_s": 60},
-                               _SlowASR(), FakeLog())
+                               lambda _engine, _model: engine, FakeLog())
     try:
         with pytest.raises(file_jobs.FilePathError):
             queue.submit(str(outside))
@@ -845,14 +848,13 @@ def test_http_jobs_refuse_a_path_outside_the_roots(server, tmp_path):
 
 
 def test_http_jobs_model_matches_transcript_metadata(server, tmp_path):
-    # F82: /jobs and the transcript metadata of the same job report one
-    # model line: the engine that ran, not the alias the caller requested.
+    # F82, card-458: /jobs and the transcript metadata of the same job
+    # report one model line: the active engine's model, not a request choice.
     httpd, service, _cfg = server
     service.asr.model_name = "large-v3-turbo"
     source = tmp_path / "clip.wav"
     source.write_bytes(_wav_bytes(0.2))
-    payload = json.dumps({"path": str(source), "formats": ["json"],
-                          "model": "whisper-1"}).encode()
+    payload = json.dumps({"path": str(source), "formats": ["json"]}).encode()
     status, body, _ = _http(httpd, "POST", "/jobs", body=payload,
                             headers={"Content-Type": "application/json"})
     assert status == 202, body
@@ -1026,8 +1028,9 @@ def test_cli_survives_a_closed_stderr_pipe():
 
 
 def test_cli_without_a_running_service_exits_one():
-    from vibeforma import app as app_mod
     from vibeforma.pipe import PipeUnavailable
+
+    from vibeforma import app as app_mod
 
     def client(_payload, on_event=None):
         raise PipeUnavailable("VibeForma is not running")
@@ -1138,7 +1141,7 @@ def test_pipe_client_without_a_service_reports_unavailable():
 def test_config_has_file_mode_limits_and_version():
     import config
 
-    assert config.VERSION == "0.5.17"
+    assert config.VERSION == "0.5.18"
     for key in ("file_roots", "file_max_mb", "file_max_s", "file_max_sync_s",
                 "job_keep_s", "file_word_timestamps"):
         assert key in config.DEFAULTS
@@ -1215,8 +1218,9 @@ def test_location_json_omits_the_pipe_until_it_listens(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name != "nt", reason="named pipes are Windows-only")
 def test_pipe_answers_loading_before_the_model_and_works_after(tmp_path,
                                                               monkeypatch):
-    from vibeforma import pipe as pipe_mod
     from vibeforma.service import Service
+
+    from vibeforma import pipe as pipe_mod
 
     # A unique channel name: a live installed service on the user's real pipe
     # must not answer for this test.
@@ -1407,11 +1411,416 @@ def test_file_job_applies_file_max_s_from_config(tmp_path):
         queue.shutdown()
 
 
-def test_http_openai_model_alias_and_actual_model_metadata(server):
+# -- gigaam file mode (card-437) ---------------------------------------
+def _write_wav(path, seconds: float, rate: int = 16000) -> str:
+    """A silent 16 kHz mono 16-bit WAV of the given length, for real decodes."""
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(b"\x00\x00" * int(seconds * rate))
+    return str(path)
+
+
+def _gigaam_models_dir(tmp_path, *model_ids: str) -> str:
+    """A models root already holding the named checkpoints (fake bytes)."""
+    import model_files
+    folder = tmp_path / "models" / model_files.GIGAAM_DIR_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    for model_id in model_ids:
+        for name in model_files.weight_files(model_id):
+            (folder / name).write_bytes(b"weights")
+    return str(tmp_path / "models")
+
+
+class _FakeGigaEngine:
+    """Stands in for GigaAMEngine: records each window, answers per window."""
+
+    def __init__(self, model_id="v4_rnnt"):
+        self.cfg = {"language": "ru", "gigaam_model": model_id}
+        self.model_name = "gigaam/" + model_id
+        self.calls: list = []
+        self.loads = 0
+
+    def load(self):
+        self.loads += 1
+
+    def transcribe(self, audio, verbose=True, *, partial=False,
+                   language=None):
+        self.calls.append((int(audio.shape[0]), language))
+        return f"phrase {len(self.calls)}"
+
+
+def _gigaam_adapter(tmp_path, model_id="v4_rnnt", engine=None,
+                    models_dir=None):
+    import gigaam_files
+    eng = engine if engine is not None else _FakeGigaEngine(model_id)
+    root = (models_dir if models_dir is not None
+            else _gigaam_models_dir(tmp_path, model_id))
+    return eng, gigaam_files.GigaAMFiles(
+        eng, {"language": "ru", "gigaam_model": model_id}, FakeLog(),
+        models_dir=root)
+
+
+_GIGAAM_CFG = {"language": "ru", "model": "", "engine": "gigaam",
+               "gigaam_model": "v4_rnnt", "file_max_mb": 4096,
+               "job_keep_s": 3600, "file_roots": [],
+               "file_word_timestamps": False}
+
+
+def test_gigaam_file_windows_a_long_wav_without_overlap(tmp_path):
+    import gigaam_files
+    source = _write_wav(tmp_path / "long.wav", 70)
+    engine, adapter = _gigaam_adapter(tmp_path)
+    # The product constant this card names: 30-second cues, not a 600 s block.
+    assert float(gigaam_files.GIGAAM_CUE_S) == 30.0
+    durations: list = []
+    progress: list = []
+
+    segments = list(adapter.transcribe_file(
+        source, language="ru", on_progress=progress.append,
+        on_duration=durations.append))
+
+    assert durations == [pytest.approx(70.0, abs=0.05)]
+    assert [(round(s.start), round(s.end)) for s in segments] == [
+        (0, 30), (30, 60), (60, 70)]
+    assert [s.text for s in segments] == ["phrase 1", "phrase 2", "phrase 3"]
+    assert [size for size, _lang in engine.calls] == [
+        30 * 16000, 30 * 16000, 10 * 16000]
+    assert {lang for _size, lang in engine.calls} == {"ru"}
+    assert progress == sorted(progress)
+    assert progress[-1] == 100.0
+
+
+def test_gigaam_file_silent_windows_keep_the_timeline_absolute(tmp_path):
+    class _Sparse(_FakeGigaEngine):
+        def transcribe(self, audio, **kwargs):
+            self.calls.append((int(audio.shape[0]), kwargs.get("language")))
+            return "middle" if len(self.calls) == 2 else ""
+
+    engine, adapter = _gigaam_adapter(tmp_path, engine=_Sparse())
+    source = _write_wav(tmp_path / "clip.wav", 70)
+
+    segments = list(adapter.transcribe_file(source, language="ru"))
+
+    # An empty window adds no segment but shifts nothing after it.
+    assert [(round(s.start), round(s.end), s.text) for s in segments] == [
+        (30, 60, "middle")]
+
+
+def test_gigaam_file_pause_holds_between_windows(tmp_path):
+    import threading
+    source = _write_wav(tmp_path / "clip.wav", 5)
+    _engine, adapter = _gigaam_adapter(tmp_path)
+    held = {"on": True}
+    threading.Timer(0.3, lambda: held.update(on=False)).start()
+
+    started = time.monotonic()
+    segments = list(adapter.transcribe_file(
+        str(source), language="ru", should_pause=lambda: held["on"]))
+    waited = time.monotonic() - started
+
+    assert waited >= 0.25
+    assert segments
+
+
+def test_gigaam_file_queue_writes_srt_cues_per_window(tmp_path):
+    import file_jobs
+    engine, adapter = _gigaam_adapter(tmp_path)
+    source = _write_wav(tmp_path / "clip.wav", 65)
+    taken: list = []
+
+    def factory(engine_id, model_id):
+        taken.append((engine_id, model_id))
+        return adapter
+
+    queue = file_jobs.FileJobs(dict(_GIGAAM_CFG), factory, FakeLog())
+    try:
+        job = queue.submit(source, formats=["srt"], engine="gigaam",
+                           model="v4_rnnt")
+        assert job.engine == "gigaam"
+        assert job.model == "v4_rnnt"
+        assert job.engine_model == "gigaam/v4_rnnt"
+        assert _wait(job) == "done", job.error
+        assert taken == [("gigaam", "v4_rnnt")]
+        srt = (tmp_path / "clip.srt").read_text(encoding="utf-8")
+        assert srt.count("-->") == 3
+        assert "00:00:00,000 --> 00:00:30,000" in srt
+        assert "00:00:30,000 --> 00:01:00,000" in srt
+        # The last cue ends no later than the file: 65 s of audio.
+        assert "00:01:00,000 --> 00:01:05,000" in srt
+        assert "00:01:06,000" not in srt
+        assert job.duration == pytest.approx(65.0, abs=0.05)
+        assert "phrase 3" in queue.result(job.id, "srt")
+    finally:
+        queue.shutdown()
+
+
+def test_gigaam_file_engine_default_follows_the_config(tmp_path):
+    import file_jobs
+    _engine, adapter = _gigaam_adapter(tmp_path)
+    source = _write_wav(tmp_path / "clip.wav", 5)
+    taken: list = []
+
+    def factory(engine_id, model_id):
+        taken.append((engine_id, model_id))
+        return adapter
+
+    queue = file_jobs.FileJobs(dict(_GIGAAM_CFG), factory, FakeLog())
+    try:
+        job = queue.submit(source, formats=["txt"])
+        assert job.engine == "gigaam"
+        assert job.model == "v4_rnnt"       # the config's active checkpoint
+        assert _wait(job) == "done", job.error
+        assert taken and taken[0] == ("gigaam", "v4_rnnt")
+    finally:
+        queue.shutdown()
+
+
+def test_gigaam_file_cancel_writes_no_half_files(tmp_path):
+    import threading
+
+    import file_jobs
+
+    gate = threading.Event()
+
+    class _Gated(_FakeGigaEngine):
+        def transcribe(self, audio, **kwargs):
+            gate.wait(5)
+            return super().transcribe(audio, **kwargs)
+
+    engine = _Gated()
+    _e, adapter = _gigaam_adapter(tmp_path, engine=engine)
+    source = _write_wav(tmp_path / "clip.wav", 65)
+    queue = file_jobs.FileJobs(dict(_GIGAAM_CFG),
+                               lambda _engine_id, _model: adapter, FakeLog())
+    try:
+        job = queue.submit(source, formats=["srt"])
+        deadline = time.time() + 5
+        while time.time() < deadline and job.state != "running":
+            time.sleep(0.02)
+        assert job.state == "running", job.state
+        queue.cancel(job.id)
+        gate.set()
+        assert _wait(job) == "cancelled", job.error
+        assert not (tmp_path / "clip.srt").exists()
+        assert job.outputs == []
+    finally:
+        gate.set()
+        queue.shutdown()
+
+
+def test_gigaam_file_word_timestamps_and_prompt_become_job_warnings(tmp_path):
+    import file_jobs
+    engine, adapter = _gigaam_adapter(tmp_path)
+    source = _write_wav(tmp_path / "clip.wav", 35)
+    queue = file_jobs.FileJobs(dict(_GIGAAM_CFG),
+                               lambda _engine_id, _model: adapter, FakeLog())
+    try:
+        job = queue.submit(source, formats=["srt"], engine="gigaam",
+                           model="v4_rnnt", prompt="names: Forma",
+                           word_timestamps=True, clip_timestamps="2,5")
+        assert _wait(job) == "done", job.error
+        assert "word_timestamps_unavailable" in job.warnings
+        assert "prompt_unavailable" in job.warnings
+        assert "clip_timestamps_unavailable" in job.warnings
+        # The job reports the flags as absent, not as honored: cues per
+        # window still come out of the segments.
+        srt = (tmp_path / "clip.srt").read_text(encoding="utf-8")
+        assert srt.count("-->") == 2
+        assert "00:00:30,000 --> 00:00:35,000" in srt
+        assert all(s.words is None for s in job.segments)
+    finally:
+        queue.shutdown()
+
+
+def test_gigaam_file_submit_refuses_an_unknown_checkpoint(tmp_path):
+    import file_jobs
+    queue = file_jobs.FileJobs(dict(_GIGAAM_CFG),
+                               lambda _engine_id, _model: None, FakeLog())
+    try:
+        source = tmp_path / "clip.wav"
+        source.write_bytes(b"RIFF")
+        with pytest.raises(ValueError) as caught:
+            queue.submit(str(source), engine="gigaam", model="gpt-9")
+        assert "unknown gigaam model" in str(caught.value)
+    finally:
+        queue.shutdown()
+
+
+def test_gigaam_file_job_without_weights_names_the_refusal(tmp_path):
+    import file_jobs
+    empty = tmp_path / "nomodels"
+    empty.mkdir()
+    engine, adapter = _gigaam_adapter(tmp_path, models_dir=str(empty))
+    source = _write_wav(tmp_path / "clip.wav", 5)
+    queue = file_jobs.FileJobs(dict(_GIGAAM_CFG),
+                               lambda _engine_id, _model: adapter, FakeLog())
+    try:
+        job = queue.submit(source, formats=["srt"])
+        assert _wait(job) == "error"
+        assert job.reason == "weights_absent"
+        assert "not on disk" in (job.error or "")
+        assert engine.loads == 0          # the adapter never loads either
+        assert not (tmp_path / "clip.srt").exists()
+    finally:
+        queue.shutdown()
+
+
+def test_gigaam_file_kazakh_reaches_the_multilingual_checkpoint(tmp_path):
+    source = _write_wav(tmp_path / "kk.wav", 5)
+    engine, adapter = _gigaam_adapter(tmp_path, "multilingual_v2_rnnt")
+
+    segments = list(adapter.transcribe_file(source, language="kk"))
+
+    assert segments
+    assert {lang for _size, lang in engine.calls} == {"kk"}
+
+
+def test_gigaam_file_kazakh_on_v4_is_refused_before_decoding(tmp_path,
+                                                             monkeypatch):
+    import asr
+    import gigaam_files
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("a refused language must not reach the decoder")
+
+    monkeypatch.setattr(asr, "decode_audio_file", _boom)
+    engine, adapter = _gigaam_adapter(tmp_path, "v4_rnnt")
+    source = _write_wav(tmp_path / "kk.wav", 5)
+
+    with pytest.raises(gigaam_files.LanguageUnsupported) as caught:
+        list(adapter.transcribe_file(str(source), language="kk"))
+
+    assert caught.value.reason == "language_unsupported"
+    assert "v4_rnnt" in str(caught.value)
+    assert "ru, en" in str(caught.value)
+    assert "kk" in str(caught.value)
+    assert engine.calls == []
+
+
+def test_gigaam_file_absent_checkpoint_is_refused_before_decoding(
+        tmp_path, monkeypatch):
+    import asr
+    import gigaam_files
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("absent weights must not reach the decoder")
+
+    monkeypatch.setattr(asr, "decode_audio_file", _boom)
+    empty = tmp_path / "nomodels"
+    empty.mkdir()
+    engine, adapter = _gigaam_adapter(tmp_path, models_dir=str(empty))
+
+    with pytest.raises(gigaam_files.ModelUnavailable) as caught:
+        list(adapter.transcribe_file(str(tmp_path / "clip.wav"),
+                                     language="ru"))
+
+    assert caught.value.reason == "weights_absent"
+    assert engine.loads == 0
+
+
+def test_gigaam_file_video_container_gives_only_the_sound_track(tmp_path,
+                                                                monkeypatch):
+    av = pytest.importorskip("av")
+    try:
+        av.Codec("aac", "w")
+    except Exception:  # noqa: BLE001 - an av build without the encoder skips
+        pytest.skip("the av build has no aac encoder for the container test")
+    source = tmp_path / "clip.mp4"
+    try:
+        container = av.open(str(source), "w")
+        try:
+            astream = container.add_stream("aac", rate=16000)
+            for index in range(4):
+                frame = av.AudioFrame.from_ndarray(
+                    np.zeros((1, 1024), dtype=np.int16),
+                    format="s16", layout="mono")
+                frame.sample_rate = 16000
+                frame.pts = index * 1024
+                for packet in astream.encode(frame):
+                    container.mux(packet)
+            for packet in astream.encode(None):
+                container.mux(packet)
+        finally:
+            container.close()
+    except Exception as exc:  # noqa: BLE001 - a mux failure is an env skip
+        pytest.skip(f"the av build cannot encode the test container: {exc}")
+    decoded_types: list = []
+    real_open = av.open
+
+    class _Counting:
+        """Proxy the decoder cannot bypass: it names every stream it reads."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return self._inner.__exit__(*_exc)
+
+        def decode(self, stream):
+            decoded_types.append(getattr(stream, "type", "?"))
+            return self._inner.decode(stream)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def _open(*args, **kwargs):
+        return _Counting(real_open(*args, **kwargs))
+
+    monkeypatch.setattr(av, "open", _open)
+    engine, adapter = _gigaam_adapter(tmp_path)
+
+    segments = list(adapter.transcribe_file(str(source), language="ru"))
+
+    assert segments and engine.calls
+    assert decoded_types and set(decoded_types) == {"audio"}
+
+
+def test_gigaam_file_hud_labels_the_engine_and_the_named_refusals():
+    from types import SimpleNamespace
+
+    from vibeforma.service import Service
+
+    svc = object.__new__(Service)
+    svc.cfg = {"locale": "en", "dictionary": [], "language": "ru"}
+    running = SimpleNamespace(engine="gigaam", engine_model="gigaam/v4_rnnt",
+                              model="v4_rnnt", language="kk",
+                              warnings=["word_timestamps_unavailable"],
+                              reason="", error=None)
+    assert svc._file_engine_label(running) == "GigaAM"
+    assert svc._file_warning_text(running) == (
+        "GigaAM gives no word timestamps — subtitles are by phrase")
+    absent = SimpleNamespace(engine="gigaam", engine_model="gigaam/v4_rnnt",
+                             model="multilingual_v2_rnnt", language="ru",
+                             warnings=[], reason="weights_absent",
+                             error="gigaam/multilingual_v2_rnnt is not on disk")
+    assert svc._file_error_text(absent) == (
+        "GigaAM model multilingual_v2_rnnt is not installed "
+        "— the file mode never downloads weights")
+    refused = SimpleNamespace(engine="gigaam", engine_model="gigaam/v4_rnnt",
+                              model="v4_rnnt", language="kk", warnings=[],
+                              reason="language_unsupported",
+                              error="gigaam v4_rnnt takes ru, en: kk")
+    assert svc._file_error_text(refused) == (
+        "GigaAM v4_rnnt does not recognize kk "
+        "— the checkpoint's own languages apply")
+    whisper = SimpleNamespace(engine="whisper", engine_model="large-v3",
+                              model="large-v3", language="ru", warnings=[],
+                              reason="", error="decoder failed")
+    assert svc._file_engine_label(whisper) == "Whisper"
+    assert svc._file_error_text(whisper) == "decoder failed"
+
+
+def test_http_openai_reports_the_active_model_and_refuses_a_choice(server):
+    # card-458: the answer names the active model, and a request that names
+    # one gets the named refusal instead of a per-connection swap.
     httpd, _service, cfg = server
     body, ctype = _multipart({
         "file": ("clip.wav", _wav_bytes()),
-        "model": ("", b"whisper-1"),
         "response_format": ("", b"verbose_json"),
     })
     status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
@@ -1420,18 +1829,21 @@ def test_http_openai_model_alias_and_actual_model_metadata(server):
     assert json.loads(payload)["model"] == cfg["model"]
 
     body, ctype = _multipart({"file": ("clip.wav", _wav_bytes()),
-                              "model": ("", b"not-installed")})
+                              "model": ("", b"whisper-1")})
     status, payload, _ = _http(httpd, "POST", "/v1/audio/transcriptions",
                                body=body, headers={"Content-Type": ctype})
     assert status == 400
-    assert b"is not installed" in payload
+    error = json.loads(payload)
+    assert error["code"] == "model_not_selectable"
+    assert error["active_model"] == cfg["model"]
 
 
-def test_http_jobs_model_contract_and_metadata(server, tmp_path):
+def test_http_jobs_reports_the_active_model_and_refuses_a_choice(
+        server, tmp_path):
     httpd, _service, cfg = server
     source = tmp_path / "clip.wav"
     source.write_bytes(_wav_bytes(0.2))
-    payload = json.dumps({"path": str(source), "model": "whisper-1"}).encode()
+    payload = json.dumps({"path": str(source)}).encode()
     status, body, _ = _http(httpd, "POST", "/jobs", body=payload,
                             headers={"Content-Type": "application/json"})
     assert status == 202
@@ -1444,7 +1856,7 @@ def test_http_jobs_model_contract_and_metadata(server, tmp_path):
     status, body, _ = _http(httpd, "POST", "/jobs", body=payload,
                             headers={"Content-Type": "application/json"})
     assert status == 400
-    assert b"is not installed" in body
+    assert json.loads(body)["code"] == "model_not_selectable"
 
 
 def test_http_openai_passes_prompt_and_temperature(server):
@@ -1931,3 +2343,125 @@ def test_http_openai_verbose_json_ignores_case(server):
                                body=body, headers={"Content-Type": ctype})
     assert status == 200, payload
     assert set(json.loads(payload)) == {"text"}
+
+
+# -- a Whisper-less install: the file mode refuses by name (card-449) -------
+# The reason string and its text are a contract for card-450 (HTTP) and
+# card-437 (the file engine that lifts it), so they are named here as written.
+
+REFUSAL_TEXT = "File mode is unavailable: the Whisper model is not installed"
+
+
+class _NoticeTray:
+    def __init__(self):
+        self.messages = []
+
+    def notify(self, message, title="VibeForma"):
+        self.messages.append(str(message))
+
+    def set_state(self, state):
+        pass
+
+
+class _QuietRoot:
+    def withdraw(self):
+        pass
+
+    def destroy(self):
+        pass
+
+
+def _gigaam_only_service():
+    """A service that started with no Whisper: no holder, so no file queue."""
+    from vibeforma.service import Service
+
+    cfg = {"locale": "en", "language": "ru", "model": "", "engine": "gigaam",
+           "hotkey": "ctrl+alt+space", "dictionary": [], "file_roots": [],
+           "job_keep_s": 3600}
+    service = Service(cfg, FakeLog())
+    service._open_file_mode()
+    return service
+
+
+def test_gigaam_only_file_mode_refuses_with_the_named_reason():
+    import file_jobs
+
+    service = _gigaam_only_service()
+
+    assert service.file_jobs is None            # no queue for an absent engine
+    assert service.file_mode_refusal() == "whisper_not_installed"
+
+    with pytest.raises(file_jobs.FileModeUnavailable) as refused:
+        service.start_file_mode()
+    assert refused.value.reason == file_jobs.WHISPER_NOT_INSTALLED
+    assert REFUSAL_TEXT in str(refused.value)
+
+
+def test_gigaam_only_refusal_clears_when_a_queue_arrives():
+    # The accessor reads the state, not the history: card-437's file engine
+    # makes the mode available again without clearing anything else.
+    service = _gigaam_only_service()
+    service.file_jobs = _jobs(cfg=dict(service.cfg), asr=_SlowASR())
+    try:
+        assert service.file_mode_refusal() == ""
+        assert service._file_mode_refusal_text() == (
+            "The model is still loading — try again in a moment")
+    finally:
+        service.file_jobs.shutdown()
+
+
+def test_gigaam_only_before_the_refusal_the_channels_still_say_loading():
+    service = _gigaam_only_service()
+    service._file_mode_refusal = ""             # the startup has not answered
+
+    assert service.file_mode_refusal() == ""
+    answer = service._transcribe_file_request({"path": "clip.wav"},
+                                              lambda _event: None)
+    assert answer["loading"] is True
+    assert "reason" not in answer
+
+
+def test_gigaam_only_cli_file_answer_names_the_reason():
+    service = _gigaam_only_service()
+
+    answer = service._transcribe_file_request(
+        {"path": "clip.wav", "formats": ["srt"]}, lambda _event: None)
+
+    assert answer["ok"] is False
+    assert answer["reason"] == "whisper_not_installed"
+    assert answer["error"] == REFUSAL_TEXT
+    assert not answer.get("loading")
+    assert service.file_jobs is None            # no job was created
+
+
+def test_gigaam_only_tray_file_dialog_names_the_reason(tmp_path, monkeypatch):
+    import tkinter as tk
+    from tkinter import filedialog
+
+    service = _gigaam_only_service()
+    service.tray = _NoticeTray()
+    source = tmp_path / "clip.wav"
+    source.write_bytes(b"RIFF")
+    monkeypatch.setattr(tk, "Tk", _QuietRoot)
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **_kw: str(source))
+
+    service._transcribe_file_dialog_worker()
+
+    assert service.tray.messages == [REFUSAL_TEXT]
+    assert service.live["last"] == REFUSAL_TEXT
+    assert service.file_jobs is None
+    assert not list(tmp_path.glob("_file_job_*"))
+
+
+def test_gigaam_only_cli_refusal_exits_one_and_names_the_cause():
+    from vibeforma import app as app_mod
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app_mod.run_cli(
+        "--transcribe", argv=["clip.mp4"], out=out, err=err,
+        client=lambda _p, on_event=None: {
+            "event": "error", "ok": False, "code": 1,
+            "reason": "whisper_not_installed", "error": REFUSAL_TEXT})
+    assert code == 1
+    assert "the Whisper model is not installed" in err.getvalue()
+    assert "the model is loading" not in err.getvalue()

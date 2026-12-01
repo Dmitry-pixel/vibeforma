@@ -6,8 +6,9 @@ import types
 
 import cancel_hotkey
 from cancel_hotkey import EscWatcher
-from vibeforma import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING
 from vibeforma.service import Service
+
+from vibeforma import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING
 
 CANCELLED = "Recording cancelled — nothing inserted"
 

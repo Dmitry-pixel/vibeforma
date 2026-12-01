@@ -236,7 +236,7 @@ def test_a_file_job_with_the_setting_on_ends_done(tmp_path):
     queue = file_jobs.FileJobs(
         {"language": "ru", "model": "fake", "file_max_mb": 0,
          "job_keep_s": 3600, "file_roots": [], "file_word_timestamps": True},
-        engine, _Log())
+        lambda _engine, _model: engine, _Log())
     try:
         job = queue.submit(str(TEST_WAV), formats=["txt"], out=str(tmp_path),
                            trusted=True)

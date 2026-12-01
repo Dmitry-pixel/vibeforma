@@ -80,8 +80,9 @@ def _jobs(cfg=None, asr=None, on_batch_event=None):
               "job_keep_s": 3600, "file_roots": [],
               "file_word_timestamps": False, "file_max_s": 3600}
     config.update(cfg or {})
-    return file_jobs.FileJobs(config, asr or _StubASR(), FakeLog(),
-                              on_batch_event=on_batch_event)
+    engine = asr or _StubASR()
+    return file_jobs.FileJobs(config, lambda _engine, _model: engine,
+                              FakeLog(), on_batch_event=on_batch_event)
 
 
 def _wait_batch(queue, batch, timeout=15.0):
@@ -661,8 +662,9 @@ def test_cli_transcribe_folder_help_and_bad_arguments(tmp_path):
 
 
 def test_cli_cancel_batch(tmp_path):
-    from vibeforma import app as app_mod
     from vibeforma.pipe import PipeUnavailable
+
+    from vibeforma import app as app_mod
 
     def _run(answer=None, argv=None):
         out, err = io.StringIO(), io.StringIO()
@@ -793,6 +795,66 @@ def test_folder_batch_one_file_at_a_time(tmp_path):
             time.sleep(0.02)
         assert single.state == "done"
         assert single.batch_id == "" and single.relative == ""
+    finally:
+        queue.shutdown()
+
+
+def test_folder_gigaam_file_two_files_run_the_same_path(tmp_path):
+    """One folder on GigaAM: two jobs, each takes its engine, one path (437)."""
+    import file_jobs
+
+    class _FolderGiga:
+        """The GigaAM file adapter's shape: window segments, honest flags."""
+
+        model_name = "gigaam/v4_rnnt"
+
+        def __init__(self):
+            self.started = 0
+            self.last: dict = {}
+
+        def transcribe_file(self, path, **kwargs):
+            self.started += 1
+            self.last = kwargs
+            if kwargs.get("on_duration"):
+                kwargs["on_duration"](4.0)
+            yield Segment(0.0, 2.0, "first window")
+            yield Segment(2.0, 4.0, "second window")
+            if kwargs.get("on_progress"):
+                kwargs["on_progress"](100.0)
+
+    folder = tmp_path / "media"
+    _make(folder, ["a.wav", "b.wav"])
+    engine = _FolderGiga()
+    taken: list = []
+    config = {"language": "ru", "model": "", "engine": "gigaam",
+              "gigaam_model": "v4_rnnt", "file_max_mb": 4096,
+              "job_keep_s": 3600, "file_roots": [],
+              "file_word_timestamps": False, "file_max_s": 3600}
+
+    def factory(engine_id, model_id):
+        taken.append((engine_id, model_id))
+        return engine
+
+    queue = file_jobs.FileJobs(config, factory, FakeLog())
+    try:
+        batch = queue.submit_folder(str(folder), engine="gigaam",
+                                    model="v4_rnnt", formats=["srt"])
+        assert _wait_batch(queue, batch) == "done"
+        children = [queue.get(child) for child in batch.children]
+        assert [job.state for job in children] == ["done", "done"]
+        # Order and output names are the Whisper folder path's, unchanged.
+        assert [os.path.basename(job.source) for job in children] == [
+            "a.wav", "b.wav"]
+        assert all(job.engine == "gigaam" and job.model == "v4_rnnt"
+                   and job.engine_model == "gigaam/v4_rnnt"
+                   for job in children)
+        assert taken == [("gigaam", "v4_rnnt"), ("gigaam", "v4_rnnt")]
+        assert engine.started == 2
+        assert (folder / "a.srt").is_file() and (folder / "b.srt").is_file()
+        assert "first window" in (folder / "a.srt").read_text(
+            encoding="utf-8")
+        assert "second window" in (folder / "b.srt").read_text(
+            encoding="utf-8")
     finally:
         queue.shutdown()
 
@@ -1061,3 +1123,79 @@ def test_file_panel_bar_moves_while_running_has_no_percent(monkeypatch):
     flat_second = w.file_bar.calls[-1][0]
     assert flat_first == flat_second
     assert flat_first[0] == 0 and flat_first[2] == 42.0
+
+
+# -- 7. a Whisper-less install: the folder mode refuses by name (card-449) --
+
+WHISPER_REFUSAL = "File mode is unavailable: the Whisper model is not installed"
+
+
+class _NoticeTray:
+    def __init__(self):
+        self.messages = []
+
+    def notify(self, message, title="VibeForma"):
+        self.messages.append(str(message))
+
+    def set_state(self, state):
+        pass
+
+
+def _gigaam_only_service():
+    """The state card-449 leaves behind: no queue, one named refusal."""
+    from vibeforma.service import Service
+
+    cfg = {"locale": "en", "language": "ru", "model": "", "engine": "gigaam",
+           "hotkey": "ctrl+alt+space", "dictionary": [], "file_roots": [],
+           "file_folder_recursive": True, "job_keep_s": 3600}
+    svc = Service(cfg, FakeLog())
+    svc._open_file_mode()
+    return svc
+
+
+def test_gigaam_only_tray_folder_dialog_names_the_refusal(tmp_path, monkeypatch):
+    import tkinter as tk
+    from tkinter import filedialog
+
+    svc = _gigaam_only_service()
+    svc.tray = _NoticeTray()
+    _make(tmp_path / "media", ["a.wav"])
+    monkeypatch.setattr(tk, "Tk", _FakeRoot)
+    monkeypatch.setattr(filedialog, "askdirectory",
+                        lambda **_kw: str(tmp_path / "media"))
+
+    svc._transcribe_folder_dialog_worker()
+
+    assert svc.tray.messages == [WHISPER_REFUSAL]
+    assert svc.live["last"] == WHISPER_REFUSAL
+    assert svc.file_jobs is None                 # no batch was made
+    assert svc.live["file_batch"] == {}
+    assert not list(tmp_path.glob("_file_job_*"))
+
+
+def test_gigaam_only_cli_folder_and_cancel_name_the_reason():
+    svc = _gigaam_only_service()
+
+    folder = svc._transcribe_folder_request({"folder": "D:/media"},
+                                            lambda _event: None)
+    cancel = svc._cancel_batch_request({"batch_id": "b1"})
+
+    assert folder["ok"] is False and cancel["ok"] is False
+    assert folder["reason"] == cancel["reason"] == "whisper_not_installed"
+    assert folder["error"] == cancel["error"] == WHISPER_REFUSAL
+    assert not folder.get("loading") and not cancel.get("loading")
+    assert cancel["cancelled"] == 0
+
+
+def test_gigaam_only_refusal_is_the_same_words_everywhere(tmp_path):
+    # One reason, one text: the tray, the CLI channel and card-450's /jobs all
+    # read the same accessor, so the person never hears two explanations.
+    svc = _gigaam_only_service()
+    answer = svc._transcribe_file_request({"path": "clip.wav"},
+                                          lambda _event: None)
+
+    assert svc.file_mode_refusal() == answer["reason"]
+    for lang in ("en", "ru"):
+        strings = _locale(lang)
+        assert "file_mode.whisper_required" in strings
+        assert "Whisper" in strings["file_mode.whisper_required"]

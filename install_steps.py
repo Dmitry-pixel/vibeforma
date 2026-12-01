@@ -4,12 +4,19 @@ import datetime
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 
+import model_catalog
+import model_files
+import model_store
+
+import install_env
 from install_core import (
     APP_DIR,
-    DOWNLOAD_SNIPPET,
     INSTALL_MARKER,
     LNKS,
     MODEL_GB,
@@ -18,6 +25,7 @@ from install_core import (
     PRODUCT_FILES,
     REPO_DIR,
     SOURCE_SKIP_FILES,
+    CommandFailed,
     InstallError,
     app_version,
     run_logged,
@@ -337,32 +345,184 @@ def gigaam_step(target, vp, log):
     return True
 
 
-def model_step(target, model, vp, log):
-    dest = os.path.join(target, "models", model.replace("/", "--"))
-    if os.path.exists(os.path.join(dest, "model.bin")):
-        log.write(f"   model already present in {dest}")
-        return
-    probe = run_logged(
-        [vp, "-c", PROBE_SNIPPET, model], log,
-        label=f"python -c <probe the Hugging Face cache for {model}>")
-    if "CACHED" in (probe.stdout or ""):
-        log.write("   model already in the shared Hugging Face cache - "
-                  "the service will load it offline")
-        return
-    log.write(f"   downloading to {dest} (first-time install, the only step "
-              "using the network)")
-    run_logged(
-        [vp, "-c", DOWNLOAD_SNIPPET, model, dest], log,
-        label=f"python -c <download {model} to {dest}>")
+# The Whisper fetch child of the model store: it mirrors the cache probe,
+# then downloads into the target's models folder, printing "PROGRESS done
+# total" lines the installer streams into its progress dict (card-432).
+# The text carries "local_dir=dest": the transaction tests key on it.
+MODELS_PROGRESS_SNIPPET = """import os, sys
+from huggingface_hub import snapshot_download
+name, dest = sys.argv[1], sys.argv[2]
+overrides = {"large-v3-turbo": "dropbox-dash/faster-whisper-large-v3-turbo"}
+repo = name if "/" in name else overrides.get(name, "Systran/faster-whisper-%s" % name)
+def _report(stage):
+    done = int(stage.get("downloaded") or 0)
+    total = int(stage.get("indexed_size") or 0)
+    print("PROGRESS %d %d" % (done, max(total, done, 1)), flush=True)
+snapshot_download(repo, local_dir=dest, progress_callback=_report)
+mb = os.path.getsize(os.path.join(dest, "model.bin")) / (1024 * 1024)
+print("DOWNLOADED model.bin %.0f MB" % mb)
+"""
 
 
-def write_config(target, model, device, compute, language, log, ask=None):
+def _whisper_runner(vp, log):
+    """The installer's Whisper fetcher: a venv child running huggingface_hub.
+
+    Returns "already" (with a shared detail on the progress dict) when the
+    cache probe finds the snapshot: no second copy, the service loads it
+    offline; otherwise the child downloads and prints PROGRESS lines. A
+    pipe cannot always be opened for the child - a stand-in interpreter in
+    tests, an odd console - then the same command runs plainly through the
+    logged ``subprocess.run`` path, without live percentages; the outcome
+    is identical (card-432).
+    """
+    def run(entry, root, progress, cancel):
+        dest = model_files.whisper_dir(root, entry.id)
+        probe = run_logged(
+            [vp, "-c", PROBE_SNIPPET, entry.id], log,
+            label=f"python -c <probe the Hugging Face cache for {entry.id}>")
+        if "CACHED" in (probe.stdout or ""):
+            progress.update(phase="done", name=entry.id, detail="shared")
+            return "already"
+        if cancel is not None and cancel.is_set():
+            raise model_store.DownloadCancelled(entry.id)
+        cmd = [vp, "-c", MODELS_PROGRESS_SNIPPET, entry.id, dest]
+        try:
+            _stream_child(cmd, log, progress, entry, dest, cancel)
+        except OSError:
+            run_logged(cmd, log,
+                       label=f"python -c <download {entry.id} to {dest}>")
+            if cancel is not None and cancel.is_set():
+                shutil.rmtree(dest, ignore_errors=True)
+                raise model_store.DownloadCancelled(entry.id) from None
+            return "downloaded"
+        return "downloaded"
+    return run
+
+
+def _stream_child(cmd, log, progress, entry, dest, cancel):
+    """Run the fetch child, stream its PROGRESS lines, honor cancel."""
+    log.write(f"   $ python -c <download {entry.id} to {dest}>")
+    proc = subprocess.Popen(  # noqa: S603 - fixed argument lists, no shell
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace")
+
+    def _reader():
+        for line in proc.stdout:
+            line = line.strip()
+            if line.startswith("PROGRESS "):
+                parts = line.split()
+                if len(parts) == 3:
+                    try:
+                        done, total = int(parts[1]), int(parts[2])
+                        progress.update(phase="download", name=entry.id,
+                                        done=done, total=max(done, total))
+                    except ValueError:
+                        pass
+            elif line:
+                log.write(f"   {line}")
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+    while proc.poll() is None:
+        if cancel is not None and cancel.is_set():
+            proc.terminate()
+            break
+        time.sleep(0.1)
+    reader.join(timeout=5)
+    if cancel is not None and cancel.is_set():
+        proc.wait(timeout=10)
+        shutil.rmtree(dest, ignore_errors=True)
+        raise model_store.DownloadCancelled(entry.id)
+    tail = (proc.stderr.read() if proc.stderr is not None else "") or ""
+    log.write(f"   rc={proc.returncode}")
+    if proc.returncode != 0:
+        shown = "\n   ".join(tail.strip().splitlines()[-12:])
+        if shown:
+            log.write(f"   {shown}")
+        raise CommandFailed(f"download {entry.id}", proc.returncode, tail)
+    progress.update(phase="done", name=entry.id)
+
+
+def models_step(target, models, vp, log, gigaam_ready=True):
+    """Download the selected set through the shared store; list what is ready.
+
+    Every model is its own logged step; the one progress window spans them,
+    running the downloads in a thread it polls. A cancelled download is a
+    soft outcome inside its step: the staging goes, the id is named, the
+    set continues. GigaAM weights wait for a passed GigaAM step - skipped
+    or failed, they come on the engine's first enable instead and the
+    install goes on with a named line (card-432).
+    """
+    root = os.path.join(target, "models")
+    picked = [e for e in (model_catalog.by_id(m) for m in models) if e]
+    ordered = ([e for e in picked if e.engine == "whisper"]
+               + [e for e in picked if e.engine != "whisper"])
+    if not any(e.engine == "whisper" for e in picked):
+        # a GigaAM-only set: no Whisper step, no Hugging Face probe (card-436)
+        log.write("   no Whisper model selected")
+    window = install_env.ProgressWindow(log=log)
+    ready = []
+    runner = _whisper_runner(vp, log)
+
+    def _fetch_one(entry, cancel):
+        try:
+            outcome = model_store.download(
+                entry, root, progress=window.progress, cancel=cancel,
+                runner=runner if entry.engine == "whisper" else None)
+        except model_store.DownloadCancelled:
+            log.write(f"   [!] {entry.id}: "
+                      + install_env.installer_text(window.ui,
+                                                   "download_cancelled"))
+            return
+        except model_store.SlotTaken as error:
+            # the slots filled between the preflight and this download: a
+            # named refusal in the log, never a traceback (card-456)
+            log.write(f"   [!] {entry.id}: {error}")
+            return
+        ready.append(entry.id)
+        if outcome == "downloaded":
+            log.write(f"   {entry.id}: downloaded")
+        elif str(window.progress.get("detail") or "") == "shared":
+            log.write(f"   {entry.id} is already in the shared Hugging Face "
+                      "cache - the service will load it offline")
+        else:
+            log.write(f"   {entry.id} is already on disk under {root}")
+
+    def _fetch_all():
+        for entry in ordered:
+            if entry.engine == "gigaam" and not gigaam_ready:
+                log.write(f"   GigaAM weights skipped: the GigaAM step did "
+                          f"not pass; {entry.id} downloads on first enable")
+                continue
+            cancel = threading.Event()
+            window.arm(cancel)
+            window.progress.clear()
+            window.progress.update(phase="download", name=entry.id,
+                                   done=0, total=0, detail="")
+            dest = (model_files.gigaam_root(root) if entry.engine == "gigaam"
+                    else model_files.whisper_dir(root, entry.id))
+            step(log, f"Model {entry.id}",
+                 f"download to {dest} (~{entry.gb:.1f} GB)",
+                 action=lambda e=entry, c=cancel: _fetch_one(e, c))
+        return list(ready)
+
+    return window.wait(_fetch_all) or []
+
+
+def write_config(target, model, device, compute, language, log, ask=None,
+                 gigaam_model="", input_device=None):
     """Write a fresh config, or fix the device of an existing one.
 
     A config left with device=cuda on a machine without CUDA is the exact
     trap the audit found: the service would fail to start. On an interactive
     run the change is confirmed; an unattended run (the updater's reinstall)
-    applies it and writes the reason to the log.
+    applies it and writes the reason to the log. A fresh config also names
+    the active GigaAM checkpoint of the set that downloaded and the chosen
+    microphone ("" is the system default, card-456); an existing config
+    keeps its model, its checkpoint and its weights untouched. Its
+    input_device changes only on an explicit choice: None (no microphone
+    question was asked) never overwrites the stored value with the empty
+    system default, and the write does not depend on the device answer.
     """
     path = os.path.join(target, "config.json")
     if os.path.exists(path):
@@ -376,34 +536,50 @@ def write_config(target, model, device, compute, language, log, ask=None):
             changed["device"] = (cfg.get("device"), device)
         if cfg.get("compute_type") != compute:
             changed["compute_type"] = (cfg.get("compute_type"), compute)
+        wrote = False
         if changed:
             question = ", ".join(f"{k}: {old} -> {new}"
                                  for k, (old, new) in changed.items())
             if ask is not None and not ask(question):
                 log.write(f"   config.json kept as is (detected: {question})")
-                return False
-            cfg.update({"device": device, "compute_type": compute})
-            with open(path, "w", encoding="utf-8") as handle:
-                json.dump(cfg, handle, ensure_ascii=False, indent=2)
-            log.write(f"   config.json updated ({question})")
+            else:
+                cfg.update({"device": device, "compute_type": compute})
+                wrote = True
+                log.write(f"   config.json updated ({question})")
+        if input_device is not None and cfg.get("input_device", "") != input_device:
+            cfg["input_device"] = str(input_device or "")
+            wrote = True
+            log.write("   config.json: input_device="
+                      + (cfg["input_device"] or "system default"))
         if not cfg.get("language"):
             cfg["language"] = language
+            wrote = True
+            log.write(f"   config.json: language={language} (it was missing)")
+        if not wrote:
+            log.write("   config.json already exists - model and language kept")
+            return True
+        try:
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(cfg, handle, ensure_ascii=False, indent=2)
-            log.write(f"   config.json: language={language} (it was missing)")
-        else:
-            log.write("   config.json already exists - model and language kept")
+        except OSError as error:
+            raise InstallError(f"cannot write config.json: {error}") from None
         return True
+    data = {"model": model, "device": device, "compute_type": compute,
+            "language": language, "locale": "auto",
+            "input_device": input_device if input_device is not None else ""}
+    if gigaam_model:
+        data["gigaam_model"] = gigaam_model
+    if not model:
+        # a GigaAM-only set starts on the engine its weights serve
+        data["engine"] = "gigaam"
     try:
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"model": model, "device": device,
-                       "compute_type": compute,
-                       "language": language, "locale": "auto"},
-                      handle, ensure_ascii=False, indent=2)
+            json.dump(data, handle, ensure_ascii=False, indent=2)
     except OSError as error:
         raise InstallError(f"cannot write config.json: {error}") from None
     log.write(f"   device={device} compute_type={compute} "
-              f"language={language} locale=auto")
+              f"language={language} locale=auto "
+              f"input_device={data['input_device'] or 'system default'}")
     return True
 
 
@@ -413,7 +589,7 @@ def run_selftest(target, vp, log):
     return result.returncode
 
 
-def plan(target, model, device, language, dry_run, log):
+def plan(target, models, device, language, dry_run, log):
     """Print the step list; in dry-run nothing is executed."""
     step(log, "Copy app/ into the service folder",
          f"copytree app/ -> {target}", dry_run=dry_run)
@@ -434,9 +610,18 @@ def plan(target, model, device, language, dry_run, log):
          ".venv pip install -r requirements-gigaam.txt (torch and torchaudio "
          "from the CPU wheel index, ~1.6 GB; skipped below Python 3.11, and a "
          "failure never stops the install)", dry_run=dry_run)
-    step(log, f"Model {model}",
-         "probe the Hugging Face cache; if missing, download to "
-         f"{target}\\models\\{model} (~{MODEL_GB[model]:.1f} GB, the only step using the network)", dry_run=dry_run)
+    for model in models or []:
+        entry = model_catalog.by_id(model)
+        if entry is not None and entry.engine == "gigaam":
+            step(log, f"Model {model}",
+                 f"download from the GigaAM CDN to {target}\\models\\gigaam "
+                 f"(~{entry.gb:.1f} GB)", dry_run=dry_run)
+            continue
+        gb = entry.gb if entry else MODEL_GB.get(model, 0.0)
+        step(log, f"Model {model}",
+             "probe the Hugging Face cache; if missing, download to "
+             f"{target}\\models\\{model} (~{gb:.1f} GB, the only step "
+             "using the network)", dry_run=dry_run)
     step(log, "config.json",
          f"write model, device={device}, compute_type for {device}, "
          f"language={language} (fix the device of an existing config)",

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import hud
 import updater
+
 from vibeforma import update_ops
 
 LOCALES = Path(__file__).resolve().parents[1] / "app" / "locales"

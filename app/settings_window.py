@@ -21,7 +21,9 @@ import dictlearn
 import engine_catalog
 import history
 import i18n
+import model_catalog
 import model_folders
+import model_store
 import onboarding
 import snippets
 import snippets_ui
@@ -43,11 +45,13 @@ from config import (
     VERSION,
     normalize_app_profiles,
 )
+
 from vibeforma import (
     STATE_LOADING,
     STATE_PROCESSING,
     STATE_RECORDING,
     STATE_UPDATING,
+    api_engines,
     connect,
 )
 
@@ -66,6 +70,18 @@ HEADER_FACT_FONT = ("Segoe UI", 9)
 PILL_BG = ACCENT_DARK
 PILL_FG = "#FFFFFF"
 PILL_FACT_FG = "#9CC4F0"
+
+
+def engines_note(port, ids, label):
+    """The recognition note for the settings tab, without Tk.
+
+    The local API has one address (card-458); ``ids`` names the engines that
+    can answer now and ``label`` maps an engine id to its human name.
+    """
+    names = "; ".join(label(engine_id) for engine_id in ids)
+    if not names:
+        return api_engines.api_base_url(port)
+    return names + " - " + api_engines.api_base_url(port)
 
 
 def history_row(record):
@@ -196,6 +212,8 @@ def engine_accel_label(cfg, torch_cuda=None, cuda_devices=None):
 GIGAAM_HEADER_NAMES = {
     "v4_rnnt": "GigaAM 4 \u00b7 RNNT",
     "v4_ctc": "GigaAM 4 \u00b7 CTC",
+    # The third checkpoint (card-431): the header names it, never "GigaAM 4".
+    "multilingual_v2_rnnt": "GigaAM Multilingual-v2 \u00b7 RNNT",
 }
 WHISPER_HEADER_NAMES = {
     "large-v3-turbo": "Whisper \u00b7 Large 3 Turbo",
@@ -255,7 +273,8 @@ def model_state_key(name, engine=None):
 
 # The causes the window can name on its own. A download that never finished
 # keeps the wording card-408 already ships; any other reason is journal text.
-SWITCH_REASON_KEYS = ("notify.model_download_failed",)
+SWITCH_REASON_KEYS = ("notify.model_download_failed",
+                      "model.whisper_not_installed")
 
 
 def switch_failed_line(tr, switch):
@@ -809,6 +828,12 @@ class SettingsWindow:
                 port = int(server.server_address[1])
         return port
 
+    def _ai_engines_text(self, port):
+        """The recognition channels available now, in the API's own order."""
+        return engines_note(
+            port, api_engines.available(self.cfg),
+            lambda engine_id: self.tr("engine." + engine_id))
+
     def _ai_instruction(self):
         """The copyable agent text, read live: a token minted by Save is in
         the config the moment apply_settings returns, never a stale "-".
@@ -834,6 +859,10 @@ class SettingsWindow:
             text=self.tr("settings.note_http_api", port=api_port))
         self._ai_endpoint_note.configure(
             text=self.tr("settings.note_ai_endpoint", endpoint=api_url))
+        if hasattr(self, "_ai_engines_note"):
+            self._ai_engines_note.configure(
+                text=self.tr("settings.note_ai_engines",
+                             engines=self._ai_engines_text(api_port)))
         if bool(self.cfg.get("http_api")):
             self._ai_off_note.grid_remove()
         else:
@@ -1070,6 +1099,10 @@ class SettingsWindow:
         self._pane_heading(f, "tabs.model", "settings.sub_model")
         # -- tab: model & language --------------------------------------------
         self._build_engine_block(f)
+        # One dropdown per engine, each marking the model that lies on disk
+        # and goes into dictation, plus the leftovers of older installs
+        # (card-457). This is the settings' view of the installer's own store.
+        self._build_language_models_block(f)
         # The selected engine's own model sits right under the engine row: one
         # block, and a switch redraws only that block.
         self._build_model_block(f)
@@ -1079,6 +1112,13 @@ class SettingsWindow:
         self._note(f, self.tr("model.scope_whisper"))
         self._head(f, self.tr("settings.g_lang"))
         lang_pairs = [(LANG_NAMES.get(x, x), x) for x in LANGS]
+        # The tags beyond LANGS that the GigaAM checkpoints accept (kk, ky,
+        # ... card-431): the label-to-code map _save writes must carry them
+        # too, or a pinned Multilingual-v2 language could not reach the
+        # dictation (card-433).
+        for codes in engine_catalog.GIGAAM_MODEL_LANGUAGES.values():
+            lang_pairs.extend((LANG_NAMES.get(code, code), code)
+                              for code in codes)
         self._lang_by_name = dict(lang_pairs)
         cur_l = str(c.get("language", "en"))
         cur_l_disp = next((d for d, cd in lang_pairs if cd == cur_l), cur_l)
@@ -1111,6 +1151,443 @@ class SettingsWindow:
         self._note(f, self.tr("settings.note_ui"))
         self._refresh_dictation_rows(force=True)
         self.win.after(700, self._poll_dictation_rows)
+
+
+    # -- the language-model store (card-433, card-457) -----------------------
+    def _gigaam_ckpt(self):
+        """The checkpoint the config pins; the default when it names none."""
+        return str(self.cfg.get("gigaam_model") or DEFAULTS["gigaam_model"])
+
+    def _language_model_names(self):
+        """Row names straight from the catalogs: no per-model keys to ship.
+
+        Whisper rows take the shipped ``models.desc.<id>`` blurbs, GigaAM
+        rows the shipped ``gigaam.model.<id>`` labels (card-433): the list
+        introduces no new name keys and shows no raw ids.
+        """
+        names = {}
+        for entry in model_catalog.LANGUAGE_MODELS:
+            if entry.engine == engine_catalog.GIGAAM:
+                names[entry.id] = self.tr("gigaam.model." + entry.id)
+            else:
+                names[entry.id] = (
+                    model_catalog.description(entry.id,
+                                              i18n.resolve(self.cfg))
+                    or self.tr("models.desc." + entry.id))
+        return names
+
+    def _language_model_title(self, entry):
+        """The row's name: the catalog blurb or the checkpoint label."""
+        return self._language_model_names()[entry.id]
+
+    def _language_model_short(self, entry):
+        """The compact dropdown line of one entry: its id and its size."""
+        return f"{entry.id} \u2014 {self.tr('model.size_gb', gb=entry.gb)}"
+
+    def _engine_active_id(self, engine):
+        """The one model of this engine the surface marks (card-457).
+
+        The config's own choice wins while its files are usable (on this
+        disk or in the shared cache): it is the model the next dictation
+        would load. With no usable choice, a single model of that engine
+        lying on disk is marked. An empty value written by a delete marks
+        nothing: the engine stays unavailable until a model is picked.
+        """
+        key = ("model" if engine == engine_catalog.WHISPER
+               else "gigaam_model")
+        value = str(self.cfg.get(key) or "").strip()
+        if value:
+            for entry in model_catalog.for_engine(engine):
+                if (entry.id == value or entry.source == value) and (
+                        model_store.state(entry, MODELS_DIR) != "absent"):
+                    return entry.id
+        if key in self.cfg and not value:
+            return ""
+        on_disk = [entry for entry in model_catalog.for_engine(engine)
+                   if model_store.state(entry, MODELS_DIR) == "on_disk"]
+        return on_disk[0].id if len(on_disk) == 1 else ""
+
+    def _language_model_active(self, entry):
+        """Whether this entry is the one model its engine marks (card-457)."""
+        return entry.id == self._engine_active_id(entry.engine)
+
+    def _build_language_models_block(self, f):
+        """One dropdown per engine, then the models left over on disk.
+
+        Each dropdown lists the engine's catalog with sizes and marks the
+        model that lies on disk and goes into dictation; picking an absent
+        model is a download through card-455's store, picking a present one
+        makes it the engine's choice. Leftovers of older installs stay on
+        their own list and are only ever removed by hand (card-457).
+        """
+        self._head(f, self.tr("model.manager_g"))
+        self._note(f, self.tr("model.manager_note"))
+        self._model_download = ""
+        self._model_progress = None
+        self.language_pickers = {}
+        box = tk.Frame(f, bg=BG)
+        for engine, label_key in (
+                (engine_catalog.WHISPER, "model.pick_whisper"),
+                (engine_catalog.GIGAAM, "model.pick_gigaam")):
+            row = tk.Frame(box, bg=BG)
+            tk.Label(row, text=self.tr(label_key), font=("Segoe UI", 10),
+                     fg=FG, bg=BG, width=18, anchor="w").pack(side="left")
+            button = tk.Menubutton(
+                row, text=self.tr("model.choose_entry"),
+                font=("Segoe UI", 10), fg=FG, bg=FIELD_BG,
+                activebackground="#2A2F38", activeforeground=FG,
+                relief="flat", highlightthickness=0, bd=0, anchor="w",
+                indicatoron=True, padx=self._px(6), pady=self._px(2),
+                cursor="hand2")
+            menu = tk.Menu(button, tearoff=0, bg=FIELD_BG, fg=FG,
+                           activebackground=ACCENT, activeforeground="white",
+                           font=("Segoe UI", 10))
+            button.configure(menu=menu)
+            button.pack(side="left", padx=(self._px(8), 0))
+            delete = tk.Button(
+                row, text=self.tr("model.delete"),
+                command=lambda e=engine: self._delete_engine_model(e),
+                bg=FIELD_BG, fg=FG, relief="flat",
+                activebackground="#2A2F38", activeforeground=FG,
+                disabledforeground=DIM, font=("Segoe UI", 9),
+                padx=self._px(10), pady=self._px(1), cursor="hand2",
+                state="disabled")
+            delete.pack(side="right", padx=(self._px(6), 0))
+            row.pack(anchor="w", fill="x", pady=1)
+            self.language_pickers[engine] = {
+                "button": button, "menu": menu, "delete": delete,
+                "hint": Hint(delete, self._px), "labels": None,
+            }
+        self._full(f, box)
+        self._head(f, self.tr("model.others_g"))
+        self._note(f, self.tr("model.others_note"))
+        self.other_model_box = tk.Frame(f, bg=BG)
+        self._full(f, self.other_model_box)
+        status_row = tk.Frame(f, bg=BG)
+        self.model_manager_status = tk.Label(
+            status_row, text="", font=("Segoe UI", 9), fg="#9FE0A8", bg=BG,
+            wraplength=self._px(420), justify="left", anchor="w")
+        self.model_manager_status.pack(side="left")
+        self.model_cancel_button = tk.Button(
+            status_row, text=self.tr("model.cancel_download"),
+            command=self._cancel_language_model, bg=FIELD_BG, fg=FG,
+            relief="flat", activebackground="#2A2F38",
+            activeforeground=FG, disabledforeground=DIM,
+            font=("Segoe UI", 9), padx=self._px(10), pady=self._px(1),
+            cursor="hand2", state="disabled")
+        self.model_cancel_button.pack(side="right", padx=(self._px(6), 0))
+        self._full(f, status_row)
+        self.other_model_rows = {}
+        self._other_signature = None
+        self._refresh_language_models()
+
+    def _fill_picker(self, engine, options, active_id):
+        """Fill one dropdown; rebuild only when its lines really changed.
+
+        The poller calls this every cycle, so a menu the person is reading
+        must stay as it is: the rebuilt labels are compared first.
+        """
+        cells = self.language_pickers[engine]
+        labels = []
+        for entry in options:
+            mark = "\u2022  " if entry.id == active_id else "     "
+            labels.append(mark + self._language_model_short(entry))
+        signature = (tuple(labels), str(active_id or ""))
+        if cells.get("labels") == signature:
+            return
+        cells["labels"] = signature
+        menu = cells["menu"]
+        menu.delete(0, "end")
+        for entry, label in zip(options, labels, strict=True):
+            menu.add_command(
+                label=label,
+                command=lambda e=entry: self._on_language_model_pick(e))
+        active = model_catalog.by_id(active_id) if active_id else None
+        cells["button"].configure(
+            text=(("\u2022  " + self._language_model_short(active))
+                  if active is not None else self.tr("model.choose_entry")))
+
+    def _refresh_language_models(self):
+        """Redraw both pickers and the leftover list from disk and config.
+
+        A download, a delete, a switch made here or in the tray all move the
+        same facts; the widgets re-read ``model_store`` and the config
+        instead of trusting what they showed a minute ago (card-457).
+        """
+        pickers = getattr(self, "language_pickers", None)
+        if not pickers:
+            return
+        busy = str(getattr(self, "_model_download", "") or "")
+        actives = {engine: self._engine_active_id(engine)
+                   for engine in pickers}
+        pair = {value for value in actives.values() if value}
+        others = [entry for entry in model_store.models_on_disk(MODELS_DIR)
+                  if entry.id not in pair]
+        other_ids = {entry.id for entry in others}
+        for engine, cells in pickers.items():
+            options = [entry for entry in model_catalog.for_engine(engine)
+                       if entry.id not in other_ids]
+            self._fill_picker(engine, options, actives[engine])
+            self._refresh_engine_delete(cells, actives[engine], busy)
+            with contextlib.suppress(tk.TclError):
+                cells["button"].configure(
+                    state="normal" if not busy else "disabled")
+        self._refresh_other_models(others, busy)
+        with contextlib.suppress(tk.TclError):
+            self.model_cancel_button.configure(
+                state="normal" if busy else "disabled")
+        self._sync_active_model_rows()
+
+    def _refresh_engine_delete(self, cells, active_id, busy):
+        """The row's Delete: aimed at the model this engine marks.
+
+        The click goes to the service, which refuses the model of the
+        current dictation with ``ModelInUse`` and the advice to switch the
+        engine; the hint already carries that advice (card-457).
+        """
+        entry = model_catalog.by_id(active_id) if active_id else None
+        hint = cells["hint"]
+        hint.text = ""
+        if entry is None:
+            state = "disabled"
+        else:
+            if self._is_dictation_model(entry):
+                hint.text = self.tr(
+                    "model.delete_active",
+                    name=self._language_model_title(entry))
+            state = "normal" if not busy else "disabled"
+        with contextlib.suppress(tk.TclError):
+            cells["delete"].configure(state=state)
+
+    def _is_dictation_model(self, entry):
+        """Whether this entry is the model the current dictation holds."""
+        if self._engine_code() == engine_catalog.GIGAAM:
+            value = str(self.cfg.get("gigaam_model") or "")
+        else:
+            value = str(self.cfg.get("model") or "")
+        return value in (str(entry.id), str(entry.source))
+
+    def _delete_engine_model(self, engine):
+        """The row's Delete: remove the one model this engine marks."""
+        active_id = self._engine_active_id(engine)
+        entry = model_catalog.by_id(active_id) if active_id else None
+        if entry is not None:
+            self._delete_language_model(entry)
+
+    def _refresh_other_models(self, others, busy):
+        """Rebuild the leftovers list: name, engine, size and a delete."""
+        box = getattr(self, "other_model_box", None)
+        if box is None:
+            return
+        signature = (tuple(entry.id for entry in others), busy)
+        if getattr(self, "_other_signature", None) == signature:
+            return
+        self._other_signature = signature
+        for child in box.winfo_children():
+            child.destroy()
+        self.other_model_rows = {}
+        if not others:
+            tk.Label(box, text=self.tr("model.others_empty"),
+                     font=("Segoe UI", 9), fg=DIM, bg=BG,
+                     anchor="w").pack(anchor="w")
+            return
+        for entry in others:
+            row = tk.Frame(box, bg=BG)
+            name = tk.Label(row, text=self._language_model_title(entry),
+                            font=("Segoe UI", 10), fg=FG, bg=BG,
+                            width=24, anchor="w")
+            engine_name = tk.Label(row,
+                                   text=self.tr("engine." + entry.engine),
+                                   font=("Segoe UI", 9), fg=DIM, bg=BG,
+                                   width=9, anchor="w")
+            size = tk.Label(row, text=self.tr("model.size_gb", gb=entry.gb),
+                            font=("Segoe UI", 9), fg=DIM, bg=BG,
+                            width=9, anchor="w")
+            button = tk.Button(
+                row, text=self.tr("model.delete"),
+                command=lambda e=entry: self._delete_language_model(e),
+                bg=FIELD_BG, fg=FG, relief="flat",
+                activebackground="#2A2F38", activeforeground=FG,
+                disabledforeground=DIM, font=("Segoe UI", 9),
+                padx=self._px(10), pady=self._px(1), cursor="hand2",
+                state="normal" if not busy else "disabled")
+            for widget in (name, engine_name, size):
+                widget.pack(side="left")
+            button.pack(side="right", padx=(self._px(6), 0))
+            row.pack(anchor="w", fill="x", pady=1)
+            self.other_model_rows[entry.id] = {
+                "name": name, "engine": engine_name, "size": size,
+                "button": button,
+            }
+
+    def _sync_active_model_rows(self):
+        """Mirror the config into the two active-model rows of the tab."""
+        if hasattr(self, "v_model"):
+            value = str(self.cfg.get("model", DEFAULT_MODEL) or "")
+            if self.v_model.get() != value:
+                self.v_model.set(value)
+        if hasattr(self, "model_desc"):
+            self._update_model_desc()
+        self._refresh_gigaam_row()
+
+    def _on_language_model_pick(self, entry):
+        """A pick in one dropdown: adopt a present model, fetch an absent one."""
+        if str(getattr(self, "_model_download", "") or ""):
+            return
+        if entry.id == self._engine_active_id(entry.engine):
+            return
+        if model_store.state(entry, MODELS_DIR) == "absent":
+            self._download_language_model(entry)
+            return
+        self._select_language_model(entry)
+
+    def _select_language_model(self, entry):
+        """Make a present model the engine's choice through its own path.
+
+        Dictation on that engine swaps it through the service (the same
+        gated switch the settings always had); the other engine's value is
+        written for the next switch, since its switch refuses while it does
+        not dictate (card-457).
+        """
+        svc = getattr(self, "svc", None)
+        engine = entry.engine
+        if engine == self._engine_code():
+            setter = getattr(
+                svc, "set_model" if engine == engine_catalog.WHISPER
+                else "set_gigaam_model", None)
+            if callable(setter):
+                try:
+                    setter(entry.id)
+                except Exception as e:
+                    self.log.exception("Model choice request: %s", e)
+                return
+        cfg_key = ("model" if engine == engine_catalog.WHISPER
+                   else "gigaam_model")
+        self.cfg[cfg_key] = entry.id
+        apply = getattr(svc, "apply_settings", None)
+        if callable(apply):
+            try:
+                apply({cfg_key: entry.id})
+            except Exception as e:
+                self.log.exception("Model choice save: %s", e)
+        self._refresh_language_models()
+
+    def _download_language_model(self, entry):
+        svc = getattr(self, "svc", None)
+        downloader = getattr(svc, "download_model", None)
+        if not callable(downloader):
+            return
+        progress = {"phase": "download", "name": entry.id}
+        self._model_progress = progress
+        self._model_download = entry.id
+        self.model_manager_status.configure(text="")
+        self._refresh_language_models()
+        try:
+            downloader(entry.id, progress)
+        except Exception as e:
+            self.log.exception("Model download request: %s", e)
+            self._model_download = ""
+            self._model_progress = None
+            self.model_manager_status.configure(
+                text=self.tr("model.download_failed",
+                             name=self._language_model_title(entry),
+                             detail=str(e)))
+            self._refresh_language_models()
+            return
+        self._poll_language_models(progress)
+
+    def _cancel_language_model(self):
+        """Pull the service's cancel event; the poll draws the aftermath."""
+        svc = getattr(self, "svc", None)
+        cancel = getattr(svc, "cancel_download", None)
+        if callable(cancel):
+            cancel()
+
+    def _poll_language_models(self, progress):
+        """Follow the fetch the way ``_poll_model`` follows a switch."""
+        try:
+            if not self.win.winfo_exists():
+                return
+            p = dict(progress)
+            phase = str(p.get("phase") or "")
+            if phase == "download":
+                total = int(p.get("total") or 0)
+                done = int(p.get("done") or 0)
+                self.model_manager_status.configure(text=self.tr(
+                    "model.progress", name=str(p.get("name") or ""),
+                    done=done // 1048576, total=total // 1048576,
+                    percent=(done * 100 // total) if total else 0))
+                self.win.after(400,
+                               lambda: self._poll_language_models(progress))
+                return
+            self._model_download = ""
+            self._model_progress = None
+            self.model_manager_status.configure(
+                text=self._model_result_line(phase, p))
+            self._refresh_language_models()
+            self._refresh_gigaam_row()
+        except tk.TclError:
+            pass
+
+    def _model_result_line(self, phase, p):
+        """One settled fetch, in the person's words."""
+        if phase == "busy":
+            return self.tr("dlg.phase_busy")
+        if phase == "error":
+            if str(p.get("code") or "") == "slot_taken":
+                return self._slot_taken_line(p)
+            return self.tr("model.download_failed",
+                           name=str(p.get("name") or ""),
+                           detail=str(p.get("detail") or ""))
+        if phase == "cancelled":
+            return self.tr("model.state_absent")
+        live = getattr(getattr(self, "svc", None), "live", None) or {}
+        manager = dict(live.get("model_manager") or {})
+        if str(manager.get("code") or "") == "already":
+            return self.tr("model.already_on_disk")
+        return self.tr("model.state_on_disk")
+
+    def _slot_taken_line(self, p):
+        """The named refusal of a full slot: which engine, what to remove."""
+        occupant = str(p.get("occupant") or "")
+        if str(p.get("reason") or "") == "two_on_disk":
+            return self.tr("model.slot_taken_two", occupant=occupant)
+        return self.tr(
+            "model.slot_taken_engine",
+            engine=self.tr("engine." + str(p.get("engine") or "")),
+            occupant=occupant)
+
+    def _delete_language_model(self, entry):
+        svc = getattr(self, "svc", None)
+        remover = getattr(svc, "delete_model", None)
+        if not callable(remover):
+            return
+        try:
+            result = dict(remover(entry.id) or {})
+        except Exception as e:
+            self.log.exception("Model delete request: %s", e)
+            return
+        self.model_manager_status.configure(
+            text=self._delete_result_line(entry, result))
+        self._refresh_language_models()
+        self._refresh_gigaam_row()
+
+    def _delete_result_line(self, entry, result):
+        """The refusal or the freed bytes, named on the row's status line."""
+        code = str(result.get("code") or "")
+        name = self._language_model_title(entry)
+        if code == "ModelInUse":
+            return self.tr("model.delete_active", name=name)
+        if code == "CacheOnly":
+            return self.tr("model.delete_cache_only", name=name)
+        if code in ("ModelNotOnDisk", "UnknownModel"):
+            return self.tr("model.state_absent")
+        if code == "Busy":
+            return self.tr("dlg.phase_busy")
+        if result.get("ok"):
+            return self.tr("model.delete_done", name=name,
+                           mb=int(result.get("freed") or 0) // 1048576)
+        return ""
 
 
     # -- dictation engine (card-400) -----------------------------------------
@@ -1147,10 +1624,11 @@ class SettingsWindow:
                     label += " \u2014 " + self.tr(reason)
                 entries.append((item.id, label, ok))
         language = self._cfg_language()
+        model = self._gigaam_ckpt()
         out = []
         for engine_id, label, enabled in entries:
-            if enabled and not engine_catalog.supports_language(engine_id,
-                                                                language):
+            if enabled and not engine_catalog.supports_language(
+                    engine_id, language, model):
                 enabled = False
                 label += " \u2014 " + self.tr("engine.reason.language")
             out.append((engine_id, label, enabled))
@@ -1235,12 +1713,16 @@ class SettingsWindow:
                 self.whisper_box.grid()
 
     def _build_whisper_model_block(self, f):
-        """Whisper's active model, its folders and the revision updates."""
+        """Whisper's active model, its folders and the revision updates.
+
+        The choice itself lives in the Whisper dropdown above (card-457):
+        this block only names the model the config holds, its files and the
+        folders a person may add, so one engine never shows two choosers.
+        """
         c = self.cfg
         self._head(f, self.tr("model.g"))
-        self.v_model = tk.StringVar(value=str(c.get("model", "large-v3-turbo")))
-        self._row(f, self.tr("model.choose"),
-                  self._opt(f, self.v_model, MODELS, width=16))
+        self.v_model = tk.StringVar(
+            value=str(c.get("model", DEFAULT_MODEL) or ""))
         self.model_desc = tk.Label(f, text="", font=("Segoe UI", 9),
                                    fg=DIM, bg=BG, wraplength=self._px(400),
                                    justify="left")
@@ -1309,70 +1791,47 @@ class SettingsWindow:
         return str(code)
 
     def _build_gigaam_block(self, f):
-        """The GigaAM checkpoint row: live only while dictation runs on GigaAM."""
+        """GigaAM's active checkpoint: its name, state and availability.
+
+        The choice lives in the GigaAM dropdown above (card-457); this block
+        only names the checkpoint the config holds and whether its weights
+        are here, so both engines show one chooser in one place.
+        """
         self._head(f, self.tr("settings.gigaam_g"))
         self._gigaam_by_name = {
             self.tr("gigaam.model." + name): name
             for name in self._gigaam_model_ids()
         }
-        current = str(self.cfg.get("gigaam_model")
-                      or DEFAULTS["gigaam_model"])
-        self.v_gigaam = tk.StringVar(value=self._gigaam_label(current))
-        self.gigaam_menu = self._opt(f, self.v_gigaam,
-                                     list(self._gigaam_by_name), width=20)
-        self._row(f, self.tr("settings.gigaam_model"), self.gigaam_menu)
+        self.gigaam_name = tk.Label(f, text="", font=("Segoe UI", 10),
+                                    fg=FG, bg=BG, anchor="w",
+                                    wraplength=self._px(400), justify="left")
+        self._full(f, self.gigaam_name)
         self._note(f, self.tr("settings.note_gigaam_model"))
-        # The checkpoint's own state: the weights sit in the shared folder, or
-        # the first dictation on this engine downloads them (card-407).
+        self.v_gigaam = tk.StringVar(value="")
         self.gigaam_state = tk.Label(f, text="", font=("Segoe UI", 9),
                                      fg=DIM, bg=BG, wraplength=self._px(400),
                                      justify="left", anchor="w")
         self._full(f, self.gigaam_state)
-        # A disabled menu still receives Enter and Leave: the reason travels
-        # with the row instead of sitting in a note the person has to find.
-        self.gigaam_hint = Hint(self.gigaam_menu, self._px)
-        self._gigaam_drawn = current
-        self.v_gigaam.trace_add("write", self._on_gigaam_model_pick)
+        self._gigaam_drawn = self._gigaam_ckpt()
         self._refresh_gigaam_row()
 
-    def _on_gigaam_model_pick(self, *_args):
-        """A changed checkpoint row: the service swaps the weights in background."""
-        if not hasattr(self, "v_gigaam"):
-            return
-        code = self._gigaam_by_name.get(self.v_gigaam.get(), "")
-        pinned = str(self.cfg.get("gigaam_model")
-                     or DEFAULTS["gigaam_model"])
-        if not code or code == pinned:
-            return   # a redraw of the current value, not a choice
-        svc = getattr(self, "svc", None)
-        setter = getattr(svc, "set_gigaam_model", None)
-        if not callable(setter):
-            self.v_gigaam.set(self._gigaam_label(pinned))
-            return
-        try:
-            setter(code)
-        except Exception as e:
-            self.log.exception("GigaAM model request: %s", e)
-            self.v_gigaam.set(self._gigaam_label(pinned))
-
     def _refresh_gigaam_row(self):
-        """Availability and the shown value follow the engine and the config."""
-        if not hasattr(self, "gigaam_menu"):
+        """The active checkpoint's name and state follow the config."""
+        if not hasattr(self, "gigaam_name"):
             return
-        on = self._engine_code() == engine_catalog.GIGAAM
-        try:
-            self.gigaam_menu.configure(state="normal" if on else "disabled")
-        except tk.TclError:
-            return
-        self.gigaam_hint.text = "" if on else self.tr("settings.gigaam_off")
-        pinned = str(self.cfg.get("gigaam_model")
-                     or DEFAULTS["gigaam_model"])
-        label = self._gigaam_label(pinned)
-        if self.v_gigaam.get() != label:
-            self.v_gigaam.set(label)
-        if hasattr(self, "gigaam_state"):
-            self.gigaam_state.configure(text=self.tr(
-                model_state_key(pinned, engine_catalog.GIGAAM)))
+        raw = self.cfg.get("gigaam_model")
+        if "gigaam_model" in self.cfg and not str(raw or "").strip():
+            name = ""
+            state = self.tr("settings.gigaam_not_selected")
+        else:
+            pinned = str(raw or DEFAULTS["gigaam_model"])
+            name = self._gigaam_label(pinned)
+            state = self.tr(model_state_key(pinned, engine_catalog.GIGAAM))
+        with contextlib.suppress(tk.TclError):
+            self.gigaam_name.configure(text=name)
+            if self.v_gigaam.get() != name:
+                self.v_gigaam.set(name)
+            self.gigaam_state.configure(text=state)
 
     def _sync_lang_button(self):
         """The menubutton shows the chosen language; the trace keeps it live."""
@@ -1387,20 +1846,28 @@ class SettingsWindow:
                                       self.cfg.get("language", "en"))
 
     def _build_lang_menu(self):
-        """Fill the language menu; an engine that cannot take one names why.
+        """Fill the language menu with exactly the checkpoint's set.
 
-        The pinned language is shared by dictation and file transcription, so
-        an engine narrower than ``LANGS`` narrows the list itself: the other
-        entries stay visible, disabled, with the reason beside them.
+        GigaAM lists the languages of the chosen checkpoint — twenty-one on
+        Multilingual-v2, two on v4 (card-433): the global ``LANGS`` frame
+        would hide tags the API already accepts. Whisper keeps ``LANGS``.
+        A pinned language outside the drawn set stays visible and disabled
+        with its reason: a checkpoint switch never erases it silently.
         """
         if not hasattr(self, "lang_menu"):
             return
         self.lang_menu.delete(0, "end")
-        engine = self._engine_code()
+        gigaam = self._engine_code() == engine_catalog.GIGAAM
+        model = self._gigaam_ckpt()
+        codes = (list(engine_catalog.gigaam_languages(model)) if gigaam
+                 else list(LANGS))
         current = self._lang_code()
-        for code in LANGS:
+        if gigaam and current and current not in codes:
+            codes.append(current)
+        for code in codes:
             display = LANG_NAMES.get(code, code)
-            if engine_catalog.supports_language(engine, code):
+            if engine_catalog.supports_language(self._engine_code(), code,
+                                                model):
                 mark = "\u2022  " if code == current else ""
                 self.lang_menu.add_command(
                     label=mark + display,
@@ -1409,10 +1876,26 @@ class SettingsWindow:
                 self.lang_menu.add_command(
                     label=display + " \u2014 " + self.tr("settings.lang_blocked"),
                     state="disabled", foreground=DIM)
+        self._refresh_lang_note()
+        self._gigaam_drawn = model
+
+    def _refresh_lang_note(self):
+        """The note under the language row, in the checkpoint's own words."""
+        if not hasattr(self, "lang_note"):
+            return
+        narrow = self._engine_code() == engine_catalog.GIGAAM
+        self.lang_note.configure(
+            text=self.tr("settings.note_lang_gigaam") if narrow
+            else self.tr("settings.note_recog"))
 
     def _pick_language(self, code):
-        """A menu choice: only a language the engine can take reaches the row."""
-        if not engine_catalog.supports_language(self._engine_code(), code):
+        """A menu choice: only a language the live checkpoint can take.
+
+        The check follows the chosen checkpoint, not just the engine: kk
+        reaches the row on Multilingual-v2 and never on v4 (card-433).
+        """
+        if not engine_catalog.supports_language(self._engine_code(), code,
+                                                self._gigaam_ckpt()):
             return
         self.v_lang.set(LANG_NAMES.get(code, code))
         self._build_lang_menu()
@@ -1442,8 +1925,17 @@ class SettingsWindow:
         changed = force or engine != getattr(self, "_engine_drawn", None)
         self._engine_drawn = engine
         self._show_engine_model(engine)
+        self._refresh_language_models()
         if not changed:
             self._refresh_gigaam_row()
+            # The checkpoint can move while the engine stays GigaAM (a
+            # switch here or in the tray): the language set belongs to the
+            # checkpoint, so a moved one rebuilds the menu without an
+            # engine change (card-433).
+            if (engine == engine_catalog.GIGAAM
+                    and getattr(self, "_gigaam_drawn", None)
+                    != self._gigaam_ckpt()):
+                self._build_lang_menu()
             return
         if str(self.v_engine.get()) != engine:
             self.v_engine.set(engine)
@@ -1458,11 +1950,7 @@ class SettingsWindow:
             except tk.TclError:
                 return
         self._build_lang_menu()
-        if hasattr(self, "lang_note"):
-            narrow = engine == engine_catalog.GIGAAM
-            self.lang_note.configure(
-                text=self.tr("settings.note_lang_gigaam") if narrow
-                else self.tr("settings.note_recog"))
+        self._refresh_lang_note()
         self._refresh_gigaam_row()
 
     def _poll_dictation_rows(self):
@@ -2122,6 +2610,9 @@ class SettingsWindow:
         self._ai_endpoint_note = self._note(
             f, self.tr("settings.note_ai_endpoint",
                        endpoint=connect.endpoint(api_port)))
+        self._ai_engines_note = self._note(
+            f, self.tr("settings.note_ai_engines",
+                       engines=self._ai_engines_text(api_port)))
         mcp_cmd = connect.mcp_command(INSTALL_DIR)
         self._note(f, self.tr("settings.note_ai_mcp", command=mcp_cmd))
         # Both condition notes are always built so Save can show or hide them
@@ -2361,6 +2852,7 @@ class SettingsWindow:
                 self.model_status.configure(
                     text=switch_failed_line(self.tr, switch))
             self._refresh_model_folders()
+        self._refresh_language_models()
 
     # -- dictionary tab ------------------------------------------------------
     def _refresh_dictionary(self):
@@ -3074,6 +3566,14 @@ class SettingsWindow:
     def _update_model_desc(self):
         with contextlib.suppress(Exception):
             name = self.v_model.get()
+            if not str(name).strip():
+                # "No Whisper model selected" (card-451): an empty config is
+                # a state to name, not a model whose files could be on disk.
+                self.model_desc.configure(text="")
+                if hasattr(self, "model_state"):
+                    self.model_state.configure(
+                        text=self.tr("settings.whisper_not_selected"))
+                return
             if name in MODELS:
                 text = self.tr(f"models.desc.{name}")
             else:

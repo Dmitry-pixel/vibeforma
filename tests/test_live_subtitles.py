@@ -13,12 +13,13 @@ import pytest
 
 np = pytest.importorskip("numpy")
 
-from vibeforma import STATE_IDLE, STATE_RECORDING  # noqa: E402
 from vibeforma.service import (  # noqa: E402
     Service,
     _subtitle_plate,
     _subtitle_rejection,
 )
+
+from vibeforma import STATE_IDLE, STATE_RECORDING  # noqa: E402
 
 SAMPLE_RATE = 16000
 PARTIAL_AUDIO_S = 1.0

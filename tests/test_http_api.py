@@ -20,15 +20,94 @@ class FakeASR:
         return "hello"
 
 
+class ChannelASR(FakeASR):
+    """A Whisper stand-in that also answers the file route."""
+
+    def __init__(self):
+        self.calls = []
+
+    def transcribe(self, _audio):
+        self.calls.append("dictation")
+        return "whisper"
+
+    def transcribe_array(self, _audio, _duration, **_kwargs):
+        from transcript import Segment
+        self.calls.append("file")
+        return [Segment(0.0, 1.0, "whisper")]
+
+
+class FakeGigaAM:
+    """The GigaAM surface the API builds and calls."""
+
+    model_name = "gigaam/v4_rnnt"
+
+    def __init__(self):
+        self.calls = []
+        self.loads = 0
+
+    def load(self):
+        self.loads += 1
+
+    def transcribe(self, _audio, verbose=True, *, partial=False,
+                   language=None):
+        self.calls.append(language)
+        return "gigaam"
+
+
 class FakeService:
     def __init__(self):
         self.state = main.STATE_IDLE
         self.asr = FakeASR()
         self.states = []
+        self.file_jobs = None
+        self.dictation_asr = None
+        # The named file-mode refusal of card-449/450: "" when the queue is
+        # live, otherwise the reason a GigaAM-only install gives.
+        self._file_mode_refusal = ""
+        # The engine slots of card-435: the API acquires here the way the
+        # real service does, so tests see the model each request named.
+        self.engine_slot = {}
+        self._engine_slot_model = {}
+        self.built = []
+        self.acquired = []
+
+    def dictation_engine(self):
+        return self.dictation_asr or self.asr
+
+    def file_mode_refusal(self):
+        if self.file_jobs is not None:
+            return ""
+        return self._file_mode_refusal
 
     def _set_state(self, state):
         self.state = state
         self.states.append(state)
+
+    def slot_model(self, engine_id):
+        return str(self._engine_slot_model.get(engine_id, ""))
+
+    def acquire(self, engine_id, model_id):
+        self.acquired.append((engine_id, model_id))
+        held = self.engine_slot.get(engine_id)
+        if (held is not None
+                and self._engine_slot_model.get(engine_id) == model_id):
+            return held
+        if engine_id == "gigaam":
+            active = self.dictation_asr
+            if (active is not None and active is not self.asr
+                    and str(getattr(active, "model_name", ""))
+                    == "gigaam/" + model_id):
+                engine = active
+            else:
+                engine = FakeGigaAM()
+                engine.model_name = "gigaam/" + model_id
+                engine.load()
+                self.built.append(engine)
+        else:
+            engine = self.asr
+        self.engine_slot[engine_id] = engine
+        self._engine_slot_model[engine_id] = model_id
+        return engine
 
 
 class FakeLog:
@@ -60,9 +139,166 @@ def server(tmp_path, monkeypatch, service):
     monkeypatch.setattr(http_api, "LOG_DIR", str(tmp_path))
 
     httpd = main.start_http_api(
-        {"http_port": 0, "http_token": TOKEN}, service, FakeLog())
+        {"http_port": 0, "http_token": TOKEN, "model": "large-v3-turbo"},
+        service, FakeLog())
     assert httpd is not None
     yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def gigaam_tools(monkeypatch, service):
+    """Make GigaAM look present on disk; built engines are counted by the
+    fake service's slots (card-435), one entry per loaded model."""
+    import vibeforma.api_engines as api_engines
+    monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: True)
+    return service.built
+
+
+@pytest.fixture
+def channel_server(tmp_path, monkeypatch, service, gigaam_tools):
+    """A Russian server with GigaAM active and a file route ready."""
+    httpd = _start_channel_server(tmp_path, monkeypatch, service, "v4_rnnt")
+    assert httpd is not None
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def whisper_server(tmp_path, monkeypatch, service, gigaam_tools):
+    """A Russian server with Whisper active: the language has no say."""
+    httpd = _start_channel_server(tmp_path, monkeypatch, service, "v4_rnnt",
+                                  engine="whisper")
+    assert httpd is not None
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def multilingual_server(tmp_path, monkeypatch, service, gigaam_tools):
+    """The same server with Multilingual-v2 as the configured checkpoint."""
+    httpd = _start_channel_server(
+        tmp_path, monkeypatch, service, "multilingual_v2_rnnt")
+    assert httpd is not None
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _start_channel_server(tmp_path, monkeypatch, service, gigaam_model,
+                          whisper_model="large-v3-turbo", engine="gigaam"):
+    import asr
+    import vibeforma.http_api as http_api
+    fake_audio = types.ModuleType("audio")
+    fake_audio.load_wav_16k = lambda _path: object()
+    monkeypatch.setitem(sys.modules, "audio", fake_audio)
+    monkeypatch.setattr(main, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(http_api, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(http_api, "location_path",
+                        lambda: str(tmp_path / "location.json"))
+    monkeypatch.setattr(asr, "decode_audio_file",
+                        lambda *_args, **_kwargs: (object(), 1.0))
+    service.asr = ChannelASR()
+    service.file_jobs = FakeQueue()
+    cfg = {
+        "http_port": 0,
+        "http_token": TOKEN,
+        "engine": engine,
+        "language": "ru",
+        "model": whisper_model,
+        "gigaam_model": gigaam_model,
+    }
+    # Tests read the config back after requests to prove a connection never
+    # moves the settings (card-435, card-458).
+    service.cfg = cfg
+    return main.start_http_api(cfg, service, FakeLog())
+
+
+@pytest.fixture
+def gigaam_only_server(tmp_path, monkeypatch):
+    """A Russian GigaAM-only install (card-450): config engine=gigaam with an
+    empty model, the checkpoint loaded into the dictation slot, no Whisper
+    holder and a live file queue on the active engine (card-437).
+
+    Returns (httpd, service); ``service.acquired`` records every engine the
+    API reached for, so a test can prove the Whisper loader was never named.
+    """
+    import asr
+    import vibeforma.api_engines as api_engines
+    import vibeforma.http_api as http_api
+
+    fake_audio = types.ModuleType("audio")
+    fake_audio.load_wav_16k = lambda _path: object()
+    monkeypatch.setitem(sys.modules, "audio", fake_audio)
+    monkeypatch.setattr(main, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(http_api, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(http_api, "location_path",
+                        lambda: str(tmp_path / "location.json"))
+    monkeypatch.setattr(asr, "decode_audio_file",
+                        lambda *_args, **_kwargs: (object(), 1.0))
+    monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: True)
+
+    svc = FakeService()
+    svc.asr = None                       # no Whisper holder exists
+    engine = FakeGigaAM()
+    engine.model_name = "gigaam/v4_rnnt"
+    engine.load()
+    svc.dictation_asr = engine           # GigaAM is what answers dictation
+    svc.file_jobs = FakeQueue()          # the queue runs on the active engine
+    svc._file_mode_refusal = ""
+    cfg = {"http_port": 0, "http_token": TOKEN, "engine": "gigaam",
+           "language": "ru", "model": "", "gigaam_model": "v4_rnnt"}
+    svc.cfg = cfg
+    httpd = main.start_http_api(cfg, svc, FakeLog())
+    assert httpd is not None
+    yield httpd, svc
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def whisper_less_server(tmp_path, monkeypatch):
+    """An install whose config names Whisper with no model (card-458).
+
+    Whisper is not installed, so the API must not promise it: the engine list
+    carries the available GigaAM reference alone, while the active pair still
+    names the config's own engine and its empty model.
+    """
+    import asr
+    import vibeforma.api_engines as api_engines
+    import vibeforma.http_api as http_api
+
+    fake_audio = types.ModuleType("audio")
+    fake_audio.load_wav_16k = lambda _path: object()
+    monkeypatch.setitem(sys.modules, "audio", fake_audio)
+    monkeypatch.setattr(main, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(http_api, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(http_api, "location_path",
+                        lambda: str(tmp_path / "location.json"))
+    monkeypatch.setattr(asr, "decode_audio_file",
+                        lambda *_args, **_kwargs: (object(), 1.0))
+    monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: True)
+
+    svc = FakeService()
+    svc.asr = None
+    engine = FakeGigaAM()
+    engine.model_name = "gigaam/v4_rnnt"
+    engine.load()
+    svc.dictation_asr = engine
+    svc.file_jobs = FakeQueue()
+    svc._file_mode_refusal = ""
+    cfg = {"http_port": 0, "http_token": TOKEN, "engine": "whisper",
+           "language": "ru", "model": "", "gigaam_model": "v4_rnnt"}
+    svc.cfg = cfg
+    httpd = main.start_http_api(cfg, svc, FakeLog())
+    assert httpd is not None
+    yield httpd, svc
     httpd.shutdown()
     httpd.server_close()
 
@@ -168,6 +404,610 @@ def test_location_file_names_the_config_and_actual_port(tmp_path, monkeypatch):
     assert location["api"] == "on"
     assert "http_token" not in location
     assert "token" not in location
+
+
+def test_api_engines_lists_available_engines(gigaam_tools):
+    import vibeforma.api_engines as api_engines
+
+    cfg = {"engine": "gigaam", "language": "ru", "model": "large-v3-turbo",
+           "gigaam_model": "v4_rnnt"}
+
+    assert api_engines.available(cfg) == ["whisper", "gigaam"]
+    assert api_engines.active_pair(cfg) == ("gigaam", "v4_rnnt")
+    entry = api_engines.engine_entry(cfg, "gigaam")
+    assert entry["formats"] == ["json", "text"]
+    assert entry["word_timestamps"] is False
+    assert entry["default_model"] == "v4_rnnt"
+    assert "base_path" not in entry and "base_url" not in entry
+    assert api_engines.api_base_url(8787) == "http://127.0.0.1:8787/v1"
+
+
+def test_api_engines_refuse_an_absent_gigaam(monkeypatch):
+    import vibeforma.api_engines as api_engines
+
+    monkeypatch.setattr(api_engines, "probe",
+                        lambda _engine: (False, "engine.reason.gigaam_missing"))
+    cfg = {"engine": "gigaam", "language": "ru", "model": "large-v3-turbo",
+           "gigaam_model": "v4_rnnt"}
+
+    assert api_engines.available(cfg) == ["whisper"]
+    assert api_engines.active_pair(cfg) == ("gigaam", "v4_rnnt")
+    with pytest.raises(api_engines.EngineRefusal) as caught:
+        api_engines.ApiEngines(cfg, object(), FakeLog()).check()
+    assert caught.value.status == 409
+    assert caught.value.code == "engine_unavailable"
+    assert caught.value.reason == "gigaam_not_installed"
+
+
+def test_empty_gigaam_checkpoint_is_unavailable(monkeypatch):
+    import vibeforma.api_engines as api_engines
+
+    monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: True)
+    cfg = {"engine": "gigaam", "model": "large-v3-turbo", "gigaam_model": ""}
+
+    assert api_engines.available(cfg) == ["whisper"]
+    with pytest.raises(api_engines.EngineRefusal) as caught:
+        api_engines.ApiEngines(cfg, object(), FakeLog()).check()
+    assert caught.value.code == "engine_unavailable"
+    assert caught.value.reason == "checkpoint_missing"
+
+
+def test_location_publishes_one_entry_point(tmp_path, monkeypatch, gigaam_tools):
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    http_api.publish_location(None, port=49321, api="on",
+                              cfg={"language": "ru",
+                                   "model": "large-v3-turbo",
+                                   "gigaam_model": "v4_rnnt"})
+
+    location = json.loads(target.read_text(encoding="utf-8"))
+    assert [e["id"] for e in location["engines"]] == ["whisper", "gigaam"]
+    assert location["base_url"] == "http://127.0.0.1:49321/v1"
+    # The language is Russian, but the config names no engine: Whisper stays
+    # active and GigaAM is a reference, not a request default (card-458).
+    assert location["active_engine"] == "whisper"
+    assert location["active_model"] == "large-v3-turbo"
+    assert "default_engine" not in location
+    gigaam = {e["id"]: e for e in location["engines"]}["gigaam"]
+    assert gigaam["default_model"] == "v4_rnnt"
+    assert "base_path" not in gigaam and "transcriptions_path" not in gigaam
+
+
+def test_capabilities_names_the_active_pair(channel_server):
+    status, body = _get(channel_server, "/capabilities")
+
+    assert status == 200, body
+    payload = json.loads(body)
+    port = channel_server.server_address[1]
+    assert payload["base_url"] == f"http://127.0.0.1:{port}/v1"
+    assert payload["active_engine"] == "gigaam"
+    assert payload["active_model"] == "v4_rnnt"
+    entries = {e["id"]: e for e in payload["engines"]}
+    assert set(entries) == {"whisper", "gigaam"}
+    assert entries["gigaam"]["default_model"] == "v4_rnnt"
+    assert "base_path" not in entries["gigaam"]
+    assert "default_engine" not in payload
+
+
+def test_location_gains_the_reference_after_a_lazy_build(channel_server,
+                                                        tmp_path):
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(
+        channel_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+    assert status == 200, payload
+
+    location = json.loads((tmp_path / "location.json").read_text(
+        encoding="utf-8"))
+    assert location["api"] == "on"
+    assert location["port"] == channel_server.server_address[1]
+    assert location["active_engine"] == "gigaam"
+    assert location["active_model"] == "v4_rnnt"
+    assert location["base_url"] == (
+        f"http://127.0.0.1:{channel_server.server_address[1]}/v1")
+    assert [e["id"] for e in location["engines"]] == ["whisper", "gigaam"]
+
+
+def test_v1_answers_with_the_active_gigaam(channel_server):
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(
+        channel_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 200, payload
+    assert json.loads(payload)["text"] == "gigaam"
+
+
+def test_v1_answers_with_the_active_whisper(whisper_server):
+    # The pinned language is Russian; the active engine is Whisper, and the
+    # language no longer moves a request to GigaAM (card-458).
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(
+        whisper_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 200, payload
+    assert json.loads(payload)["text"] == "whisper"
+
+
+def test_v1_model_field_is_refused_with_the_active_pair(channel_server,
+                                                       service):
+    body, ctype = _multipart({
+        "file": ("a.wav", b"RIFF"),
+        "model": ("", b"multilingual_v2_rnnt"),
+    })
+
+    status, payload = _post(channel_server, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+
+    assert status == 400, payload
+    error = json.loads(payload)
+    assert error["code"] == "model_not_selectable"
+    assert error["active_engine"] == "gigaam"
+    assert error["active_model"] == "v4_rnnt"
+    assert service.acquired == [] and service.built == []
+
+
+def test_v1_engine_field_is_refused_with_the_active_pair(channel_server,
+                                                        service):
+    body, ctype = _multipart({
+        "file": ("a.wav", b"RIFF"),
+        "engine": ("", b"whisper"),
+    })
+
+    status, payload = _post(channel_server, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+
+    assert status == 400, payload
+    error = json.loads(payload)
+    assert error["code"] == "engine_not_selectable"
+    assert error["active_engine"] == "gigaam"
+    assert error["active_model"] == "v4_rnnt"
+    assert service.acquired == []
+
+
+def test_retired_channel_paths_name_the_one_address(channel_server, service):
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    for path in ("/whisper/v1/audio/transcriptions",
+                 "/gigaam/v1/audio/transcriptions",
+                 "/whisper/transcribe", "/gigaam/transcribe"):
+        status, payload = _post(channel_server, path=path, body=body,
+                                content_type=ctype)
+        assert status == 410, (path, payload)
+        error = json.loads(payload)
+        assert error["code"] == "api_retired"
+        assert error["address"] == "/v1"
+    assert service.acquired == []
+
+
+def test_per_model_paths_are_refused(channel_server, service):
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    for path in ("/whisper/large-v3/v1/audio/transcriptions",
+                 "/gigaam/v4_ctc/v1/audio/transcriptions"):
+        status, payload = _post(channel_server, path=path, body=body,
+                                content_type=ctype)
+        assert status == 400, (path, payload)
+        error = json.loads(payload)
+        assert error["code"] == "model_not_selectable"
+        assert error["active_engine"] == "gigaam"
+        assert error["active_model"] == "v4_rnnt"
+    assert service.acquired == []
+
+
+def test_transcribe_query_fields_are_refused(channel_server, service):
+    status, payload = _post(channel_server, path="/transcribe?engine=whisper")
+    assert status == 400, payload
+    assert json.loads(payload)["code"] == "engine_not_selectable"
+
+    status, payload = _post(channel_server, path="/transcribe?model=v4_ctc")
+    assert status == 400, payload
+    assert json.loads(payload)["code"] == "model_not_selectable"
+    # The refusal comes before the engine slot and before any recognition.
+    assert service.acquired == []
+    assert service.asr.calls == []
+
+
+def test_the_answer_follows_the_active_engine_switch(channel_server, service):
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(channel_server, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+    assert status == 200, payload
+    assert json.loads(payload)["text"] == "gigaam"
+
+    service.cfg["engine"] = "whisper"
+
+    status, payload = _post(channel_server, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+    assert status == 200, payload
+    assert json.loads(payload)["text"] == "whisper"
+
+
+def test_unavailable_gigaam_refuses_without_falling_back(
+        channel_server, monkeypatch):
+    import vibeforma.api_engines as api_engines
+    monkeypatch.setattr(api_engines, "probe",
+                        lambda _engine: (False, "engine.reason.gigaam_missing"))
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(
+        channel_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 409, payload
+    error = json.loads(payload)
+    assert error["code"] == "engine_unavailable"
+    assert error["engine"] == "gigaam"
+    assert error["reason"] == "gigaam_not_installed"
+
+
+# -- the checkpoint's own language set (card-431) --------------------------
+
+def test_multilingual_capabilities_list_21_languages(multilingual_server):
+    from config import LANGS
+
+    status, body = _get(multilingual_server, "/capabilities")
+
+    assert status == 200, body
+    payload = json.loads(body)
+    entries = {entry["id"]: entry for entry in payload["engines"]}
+    gigaam = entries["gigaam"]
+    assert len(gigaam["languages"]) == 21
+    assert "kk" in gigaam["languages"]
+    assert "de" in gigaam["languages"]
+    assert gigaam["model"] == "gigaam/multilingual_v2_rnnt"
+    assert gigaam["default_model"] == "multilingual_v2_rnnt"
+    # Whisper keeps its own menu, not the wider endonym table.
+    assert entries["whisper"]["languages"] == list(LANGS)
+    assert payload["active_engine"] == "gigaam"
+    assert payload["active_model"] == "multilingual_v2_rnnt"
+
+
+def test_multilingual_channel_accepts_kazakh(multilingual_server,
+                                             gigaam_tools):
+    body, ctype = _multipart({
+        "file": ("a.wav", b"RIFF"),
+        "language": ("", b"kk"),
+    })
+
+    status, payload = _post(
+        multilingual_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 200, payload
+    assert gigaam_tools[0].calls == ["kk"]
+
+
+def test_multilingual_channel_accepts_german(multilingual_server,
+                                             gigaam_tools):
+    body, ctype = _multipart({
+        "file": ("a.wav", b"RIFF"),
+        "language": ("", b"de"),
+    })
+
+    status, payload = _post(
+        multilingual_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 200, payload
+    assert gigaam_tools[0].calls == ["de"]
+
+
+def test_multilingual_language_on_a_v4_checkpoint_is_refused(channel_server):
+    body, ctype = _multipart({
+        "file": ("a.wav", b"RIFF"),
+        "language": ("", b"kk"),
+    })
+
+    status, payload = _post(
+        channel_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 400, payload
+    error = json.loads(payload)
+    assert error["code"] == "engine_language_unsupported"
+    assert "v4_rnnt" in error["error"]
+    assert "kk" in error["error"]
+
+
+def test_multilingual_missing_tokenizer_refuses_without_building(
+        monkeypatch, service):
+    """A half-downloaded checkpoint is refused; the loader is never called."""
+    import vibeforma.api_engines as api_engines
+    monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: False)
+    built = []
+    monkeypatch.setattr(api_engines, "build_gigaam",
+                        lambda cfg, log: built.append(cfg))
+    registry = api_engines.ApiEngines(
+        {"engine": "gigaam", "gigaam_model": "multilingual_v2_rnnt"},
+        service, FakeLog())
+
+    with pytest.raises(api_engines.EngineRefusal) as caught:
+        registry.check()
+
+    assert caught.value.status == 409
+    assert caught.value.code == "engine_unavailable"
+    assert caught.value.reason == "weights_missing"
+    assert built == []
+
+
+def test_gigaam_refuses_timestamps_and_clip_but_ignores_prompt(
+        channel_server):
+    for extra, code in (
+        ({"response_format": ("", b"srt")}, "engine_option_unsupported"),
+        ({"word_timestamps": ("", b"true")}, "engine_option_unsupported"),
+        ({"clip_timestamps": ("", b"0,1")}, "engine_option_unsupported"),
+    ):
+        body, ctype = _multipart({"file": ("a.wav", b"RIFF"), **extra})
+        status, payload = _post(
+            channel_server, path="/v1/audio/transcriptions",
+            body=body, content_type=ctype)
+        assert status == 400, (extra, payload)
+        assert json.loads(payload)["code"] == code
+
+    body, ctype = _multipart({
+        "file": ("a.wav", b"RIFF"),
+        "prompt": ("", b"names"),
+        "temperature": ("", b"0.2"),
+    })
+    status, payload = _post(
+        channel_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+    assert status == 200, payload
+
+
+def test_gigaam_builds_once_and_serves_both_requests(channel_server,
+                                                     gigaam_tools):
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+    for _ in range(2):
+        status, payload = _post(
+            channel_server, path="/v1/audio/transcriptions",
+            body=body, content_type=ctype)
+        assert status == 200, payload
+
+    assert len(gigaam_tools) == 1
+
+
+def test_gigaam_reuses_the_dictation_engine(channel_server, gigaam_tools,
+                                           service):
+    engine = FakeGigaAM()
+    service.dictation_asr = engine
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(
+        channel_server, path="/v1/audio/transcriptions",
+        body=body, content_type=ctype)
+
+    assert status == 200, payload
+    assert gigaam_tools == []
+    assert engine.calls
+
+
+def test_a_channel_prefix_never_opens_the_queue(channel_server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(channel_server, path="/jobs", body=body,
+                            content_type=ctype)
+    assert status == 202, payload
+
+    # The channel prefix never opens the queue: /gigaam/jobs is not a route.
+    status, payload = _post(channel_server, path="/gigaam/jobs", body=body,
+                            content_type=ctype)
+    assert status == 404, payload
+
+
+def test_transcribe_refuses_an_absent_gigaam_without_whisper(
+        channel_server, service, monkeypatch):
+    import vibeforma.api_engines as api_engines
+    monkeypatch.setattr(api_engines, "probe",
+                        lambda _engine: (False, "engine.reason.gigaam_missing"))
+
+    status, payload = _post(channel_server, path="/transcribe")
+
+    assert status == 409, payload
+    assert json.loads(payload)["code"] == "engine_unavailable"
+    assert service.asr.calls == []
+
+
+# -- one API: settings choose, a request never does (card-458) -------------
+
+def test_capabilities_lists_models_as_states(channel_server, monkeypatch):
+    import vibeforma.api_engines as api_engines
+    from config import LANGS
+
+    monkeypatch.setattr(api_engines, "weights_ready",
+                        lambda model: model == "v4_rnnt")
+    monkeypatch.setattr(api_engines, "whisper_folder_ready",
+                        lambda root, model: model == "large-v3-turbo")
+
+    status, payload = _get(channel_server, "/capabilities")
+
+    assert status == 200, payload
+    body = json.loads(payload)
+    entries = {e["id"]: e for e in body["engines"]}
+    gigaam, whisper = entries["gigaam"], entries["whisper"]
+    assert [m["id"] for m in gigaam["models"]] == [
+        "v4_rnnt", "v4_ctc", "multilingual_v2_rnnt"]
+    assert [m["id"] for m in whisper["models"]] == [
+        "large-v3", "large-v3-turbo", "medium", "small"]
+    assert gigaam["default_model"] == "v4_rnnt"
+    assert whisper["default_model"] == "large-v3-turbo"
+    for record in gigaam["models"] + whisper["models"]:
+        assert {"id", "label", "state", "size_bytes", "size_gb",
+                "languages", "formats"} <= set(record)
+        assert record["state"] in ("installed", "absent")
+    assert [m["state"] for m in gigaam["models"]] == [
+        "installed", "absent", "absent"]
+    assert [m["state"] for m in whisper["models"]] == [
+        "absent", "installed", "absent", "absent"]
+    gby = {m["id"]: m for m in gigaam["models"]}
+    assert gby["v4_rnnt"]["languages"] == ["ru", "en"]
+    assert len(gby["multilingual_v2_rnnt"]["languages"]) == 21
+    assert gby["multilingual_v2_rnnt"]["size_bytes"] == 1574887968
+    assert gby["v4_ctc"]["size_gb"] == 0.46
+    assert gby["multilingual_v2_rnnt"]["size_gb"] == 1.57
+    assert gby["v4_ctc"]["formats"] == ["json", "text"]
+    wby = {m["id"]: m for m in whisper["models"]}
+    assert wby["large-v3"]["size_gb"] == 3.1
+    assert wby["large-v3-turbo"]["languages"] == list(LANGS)
+    assert wby["small"]["formats"] == [
+        "json", "text", "srt", "vtt", "verbose_json"]
+    # The states are a reference; the request fields do not exist.
+    assert body["active_engine"] == "gigaam"
+    assert body["active_model"] == "v4_rnnt"
+
+
+def test_capabilities_name_an_active_model_outside_the_catalog(tmp_path,
+                                                               monkeypatch,
+                                                               service):
+    """An active local folder stays listed as the active model (card-435)."""
+    folder = tmp_path / "ct2-model"
+    folder.mkdir()
+    httpd = _start_channel_server(tmp_path, monkeypatch, service, "v4_rnnt",
+                                  whisper_model=str(folder),
+                                  engine="whisper")
+    assert httpd is not None
+    try:
+        status, payload = _get(httpd, "/capabilities")
+        assert status == 200, payload
+        body = json.loads(payload)
+        assert body["active_engine"] == "whisper"
+        assert body["active_model"] == str(folder)
+        entries = {e["id"]: e for e in body["engines"]}
+        whisper = entries["whisper"]
+        records = {m["id"]: m for m in whisper["models"]}
+        assert str(folder) in records
+        assert whisper["default_model"] == str(folder)
+        assert records[str(folder)]["state"] == "installed"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_jobs_submit_the_active_engine_and_model(channel_server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({"file": ("clip.wav", b"RIFF")})
+
+    status, payload = _post(channel_server, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 202, payload
+    assert queue.submitted["engine"] == "gigaam"
+    assert queue.submitted["model"] == "v4_rnnt"
+    created = json.loads(payload)
+    assert created["engine"] == "gigaam"
+    assert created["model"] == "v4_rnnt"
+
+    status, payload = _get(channel_server, path="/jobs/job-1")
+    assert status == 200, payload
+    job = json.loads(payload)
+    assert job["engine"] == "gigaam"
+    assert job["model"] == "gigaam/v4_rnnt"
+
+
+def test_jobs_model_field_is_refused(channel_server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({
+        "file": ("clip.wav", b"RIFF"),
+        "model": ("", b"v4_ctc"),
+    })
+
+    status, payload = _post(channel_server, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 400, payload
+    error = json.loads(payload)
+    assert error["code"] == "model_not_selectable"
+    assert error["active_engine"] == "gigaam"
+    assert error["active_model"] == "v4_rnnt"
+    assert queue.submitted is None
+
+
+def test_jobs_engine_field_is_refused(channel_server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({
+        "file": ("clip.wav", b"RIFF"),
+        "engine": ("", b"whisper"),
+    })
+
+    status, payload = _post(channel_server, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 400, payload
+    error = json.loads(payload)
+    assert error["code"] == "engine_not_selectable"
+    assert error["active_engine"] == "gigaam"
+    assert error["active_model"] == "v4_rnnt"
+    assert queue.submitted is None
+
+
+def test_jobs_json_fields_are_refused(server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+
+    status, payload = _post(server, path="/jobs",
+                            body=json.dumps({"path": r"D:\audio\a.wav",
+                                             "model": "medium"}).encode(),
+                            content_type="application/json")
+
+    assert status == 400, payload
+    error = json.loads(payload)
+    assert error["code"] == "model_not_selectable"
+    assert error["active_engine"] == "whisper"
+    assert error["active_model"] == "large-v3-turbo"
+    assert queue.submitted is None
+
+
+def test_jobs_on_the_active_whisper(channel_server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({"file": ("clip.wav", b"RIFF")})
+
+    service.cfg["engine"] = "whisper"
+
+    status, payload = _post(channel_server, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 202, payload
+    assert queue.submitted["engine"] == "whisper"
+    assert queue.submitted["model"] == "large-v3-turbo"
+    assert json.loads(payload)["engine"] == "whisper"
+
+
+def test_location_json_names_the_active_pair(tmp_path, monkeypatch,
+                                             gigaam_tools):
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    http_api.publish_location(None, port=49321, api="on",
+                              cfg={"engine": "gigaam", "language": "ru",
+                                   "model": "large-v3-turbo",
+                                   "gigaam_model": "v4_rnnt"})
+
+    location = json.loads(target.read_text(encoding="utf-8"))
+    assert location["base_url"] == "http://127.0.0.1:49321/v1"
+    assert location["active_engine"] == "gigaam"
+    assert location["active_model"] == "v4_rnnt"
+    entries = {e["id"]: e for e in location["engines"]}
+    assert [m["id"] for m in entries["gigaam"]["models"]] == [
+        "v4_rnnt", "v4_ctc", "multilingual_v2_rnnt"]
+    assert all("state" in m and "size_gb" in m and "languages" in m
+               and "formats" in m for m in entries["gigaam"]["models"])
 
 
 def test_transcribe_returns_json(server):
@@ -286,9 +1126,13 @@ class FakeQueue:
         self.submitted = None
         self.job = types.SimpleNamespace(
             id="job-1", state="queued", progress=0.0, source="",
-            language="", engine_model="fake", duration=0.0, segments=[],
-            outputs=[], prompt="", word_timestamps=None,
-            clip_timestamps="", temporary=False, error=None)
+            language="", engine="", model="", engine_model="fake",
+            duration=0.0, segments=[], outputs=[], prompt="",
+            word_timestamps=None, clip_timestamps="", temporary=False,
+            warnings=[], reason="", error=None)
+
+    def stats(self):
+        return {"jobs_running": 0, "jobs_queued": 0}
 
     def submit(self, source, **kwargs):
         self.submitted = {"source": source, **kwargs}
@@ -297,6 +1141,11 @@ class FakeQueue:
         self.job.prompt = kwargs.get("prompt", "")
         self.job.word_timestamps = kwargs.get("word_timestamps")
         self.job.clip_timestamps = kwargs.get("clip_timestamps", "")
+        # The real queue names the engine and model on the job (card-437).
+        self.job.engine = str(kwargs.get("engine") or "")
+        self.job.model = str(kwargs.get("model") or "")
+        if self.job.engine == "gigaam":
+            self.job.engine_model = "gigaam/" + self.job.model
         return self.job
 
     def get(self, job_id):
@@ -1058,3 +1907,148 @@ def test_ai_notes_follow_the_actual_bound_port(tk_root):
         assert "51234" in str(host._ai_endpoint_note.cget("text"))
     finally:
         _clear_root(tk_root)
+
+
+# -- a GigaAM-only install: the API speaks the truth without Whisper --------
+# (card-450, card-458): config engine=gigaam with an empty Whisper model.
+# /capabilities and location.json name the active pair and the GigaAM
+# reference alone; /v1 answers with GigaAM; Whisper is never promised.
+
+def test_gigaam_only_capabilities_lists_one_engine(gigaam_only_server):
+    httpd, _svc = gigaam_only_server
+
+    status, body = _get(httpd, "/capabilities")
+
+    assert status == 200, body
+    payload = json.loads(body)
+    assert [e["id"] for e in payload["engines"]] == ["gigaam"]
+    assert payload["active_engine"] == "gigaam"
+    assert payload["active_model"] == "v4_rnnt"
+    assert payload["model"] == "v4_rnnt"
+    assert payload["file_mode"] is True
+    # No Whisper model menu or Whisper-only options are promised.
+    assert "models" not in payload
+    assert "word_timestamps" not in payload
+
+
+def test_gigaam_only_location_json_lists_gigaam_only(tmp_path, monkeypatch):
+    import vibeforma.api_engines as api_engines
+    import vibeforma.http_api as http_api
+
+    monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: True)
+    target = tmp_path / "VibeForma" / "location.json"
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+
+    http_api.publish_location(None, port=49321, api="on",
+                              cfg={"language": "ru", "engine": "gigaam",
+                                   "model": "", "gigaam_model": "v4_rnnt"})
+
+    location = json.loads(target.read_text(encoding="utf-8"))
+    assert [e["id"] for e in location["engines"]] == ["gigaam"]
+    assert location["base_url"] == "http://127.0.0.1:49321/v1"
+    assert location["active_engine"] == "gigaam"
+    assert location["active_model"] == "v4_rnnt"
+
+
+def test_gigaam_only_v1_answers_text(gigaam_only_server):
+    httpd, svc = gigaam_only_server
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF"),
+                              "response_format": ("", b"text")})
+
+    status, payload = _post(httpd, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+
+    assert status == 200, payload
+    assert payload.decode("utf-8") == "gigaam"
+    # the answer came from GigaAM, with Whisper never reached
+    assert svc.acquired and svc.acquired[-1][0] == "gigaam"
+
+
+def test_install_without_whisper_is_never_promised_whisper(
+        whisper_less_server):
+    httpd, svc = whisper_less_server
+
+    status, body = _get(httpd, "/capabilities")
+    assert status == 200, body
+    payload = json.loads(body)
+    assert payload["active_engine"] == "whisper"
+    assert payload["active_model"] == ""
+    assert [e["id"] for e in payload["engines"]] == ["gigaam"]
+    assert "models" not in payload
+    assert "word_timestamps" not in payload
+
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+    status, payload = _post(httpd, path="/v1/audio/transcriptions",
+                            body=body, content_type=ctype)
+
+    assert status == 503, payload
+    error = json.loads(payload)
+    assert error["code"] == "engine_not_installed"
+    assert error["reason"] == "whisper_not_installed"
+    assert svc.acquired == []
+
+
+def test_gigaam_only_health_names_the_active_model(gigaam_only_server):
+    httpd, _svc = gigaam_only_server
+
+    status, body = _get(httpd, "/health")
+
+    assert status == 200, body
+    health = json.loads(body)
+    assert health["model"] == "v4_rnnt"
+    assert health["model_loading"] is False
+    assert health["file_mode"] is True
+
+
+def test_gigaam_only_jobs_run_on_the_active_engine(gigaam_only_server):
+    httpd, svc = gigaam_only_server
+    queue = svc.file_jobs
+    body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
+
+    status, payload = _post(httpd, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 202, payload
+    created = json.loads(payload)
+    assert created["engine"] == "gigaam"
+    assert created["model"] == "v4_rnnt"
+    assert queue.submitted["engine"] == "gigaam"
+    assert queue.submitted["model"] == "v4_rnnt"
+
+
+# -- /jobs on the active engine --------------------------------------------
+
+def test_jobs_active_gigaam_without_weights_is_409_without_loading(
+        channel_server, service, monkeypatch):
+    import vibeforma.api_engines as api_engines
+    monkeypatch.setattr(api_engines, "weights_ready", lambda _model: False)
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({"file": ("clip.wav", b"RIFF")})
+
+    status, payload = _post(channel_server, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 409, payload
+    error = json.loads(payload)
+    assert error["code"] == "engine_unavailable"
+    assert error["engine"] == "gigaam"
+    assert error["reason"] == "weights_missing"
+    # No job was made and no loader was reached: the transfer never starts.
+    assert queue.submitted is None
+    assert service.acquired == []
+
+
+def test_jobs_whisper_file_still_names_its_engine(server, service):
+    queue = FakeQueue()
+    service.file_jobs = queue
+    body, ctype = _multipart({"file": ("clip.wav", b"RIFF")})
+
+    status, payload = _post(server, path="/jobs", body=body,
+                            content_type=ctype)
+
+    assert status == 202, payload
+    assert json.loads(payload)["engine"] == "whisper"
+    assert queue.submitted["engine"] == "whisper"
+    assert queue.submitted["model"] == "large-v3-turbo"

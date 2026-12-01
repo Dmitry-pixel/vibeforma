@@ -2,8 +2,9 @@
 import sys
 import types
 
-from vibeforma import STATE_IDLE, STATE_RECORDING
 from vibeforma.service import Service, _context_tail
+
+from vibeforma import STATE_IDLE, STATE_RECORDING
 
 
 class _Log:
