@@ -104,7 +104,7 @@ def test_removal_plan_covers_every_app_module(tmp_path):
 
 
 def test_the_vendored_gigaam_package_and_its_lock_are_removed(tmp_path):
-    # card-398: app/gigaam/ and both lock files are part of the product, so
+    # app/gigaam/ and both lock files are part of the product, so
     # an uninstall that keeps the user's data still takes them away.
     assert {"requirements-gigaam.txt", "requirements-gigaam.in"} <= set(
         uninstall.SERVICE_FILES)

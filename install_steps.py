@@ -347,7 +347,7 @@ def gigaam_step(target, vp, log):
 
 # The Whisper fetch child of the model store: it mirrors the cache probe,
 # then downloads into the target's models folder, printing "PROGRESS done
-# total" lines the installer streams into its progress dict (card-432).
+# total" lines the installer streams into its progress dict.
 # The text carries "local_dir=dest": the transaction tests key on it.
 MODELS_PROGRESS_SNIPPET = """import os, sys
 from huggingface_hub import snapshot_download
@@ -373,7 +373,7 @@ def _whisper_runner(vp, log):
     pipe cannot always be opened for the child - a stand-in interpreter in
     tests, an odd console - then the same command runs plainly through the
     logged ``subprocess.run`` path, without live percentages; the outcome
-    is identical (card-432).
+    is identical.
     """
     def run(entry, root, progress, cancel):
         dest = model_files.whisper_dir(root, entry.id)
@@ -451,14 +451,14 @@ def models_step(target, models, vp, log, gigaam_ready=True):
     soft outcome inside its step: the staging goes, the id is named, the
     set continues. GigaAM weights wait for a passed GigaAM step - skipped
     or failed, they come on the engine's first enable instead and the
-    install goes on with a named line (card-432).
+    install goes on with a named line.
     """
     root = os.path.join(target, "models")
     picked = [e for e in (model_catalog.by_id(m) for m in models) if e]
     ordered = ([e for e in picked if e.engine == "whisper"]
                + [e for e in picked if e.engine != "whisper"])
     if not any(e.engine == "whisper" for e in picked):
-        # a GigaAM-only set: no Whisper step, no Hugging Face probe (card-436)
+        # a GigaAM-only set: no Whisper step, no Hugging Face probe
         log.write("   no Whisper model selected")
     window = install_env.ProgressWindow(log=log)
     ready = []
@@ -476,7 +476,7 @@ def models_step(target, models, vp, log, gigaam_ready=True):
             return
         except model_store.SlotTaken as error:
             # the slots filled between the preflight and this download: a
-            # named refusal in the log, never a traceback (card-456)
+            # named refusal in the log, never a traceback
             log.write(f"   [!] {entry.id}: {error}")
             return
         ready.append(entry.id)
@@ -518,7 +518,7 @@ def write_config(target, model, device, compute, language, log, ask=None,
     run the change is confirmed; an unattended run (the updater's reinstall)
     applies it and writes the reason to the log. A fresh config also names
     the active GigaAM checkpoint of the set that downloaded and the chosen
-    microphone ("" is the system default, card-456); an existing config
+    microphone ("" is the system default); an existing config
     keeps its model, its checkpoint and its weights untouched. Its
     input_device changes only on an explicit choice: None (no microphone
     question was asked) never overwrites the stored value with the empty

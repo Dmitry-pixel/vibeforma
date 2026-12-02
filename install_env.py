@@ -41,7 +41,7 @@ ALL_MODEL_IDS = ", ".join(entry.id for entry in LANGUAGE_MODELS)
 
 
 def default_models():
-    """The ids the wizard pre-ticks and an unattended run takes (card-432).
+    """The ids the wizard pre-ticks and an unattended run takes.
 
     large-v3-turbo and v4_rnnt on any machine, CUDA or not: the CPU hint is
     a text, it never moves a checkbox.
@@ -54,7 +54,7 @@ def _choice(models, language, input_device=None):
 
     ``input_device`` stays None when no microphone question was asked (the
     unattended path and a bare --model): an existing config then keeps its
-    stored value, while "" is the explicit system default (card-456).
+    stored value, while "" is the explicit system default.
     """
     return {"models": list(models), "model": active_whisper(models),
             "gigaam_model": active_gigaam(models), "language": language,
@@ -109,8 +109,8 @@ def windows_language():
 def default_model(device):
     """The Whisper default of every machine: large-v3-turbo, CUDA or not.
 
-    ``device`` stays in the signature for callers and old commands; card-432
-    retired the small-on-CPU substitution, so the value answers the same
+    ``device`` stays in the signature for callers and old commands;
+    the small-on-CPU substitution was retired, so the value answers the same
     either way.
     """
     return DEFAULT_MODEL
@@ -124,7 +124,7 @@ def model_is_local(value):
     to ``model_files``, one rule for the installer and the store). The
     updater passes no --model, so without this a person working from their
     own model folder got the catalog default downloaded and disk-checked on
-    every update (card-354 F52). Catalog names are the caller's business.
+    every update. Catalog names are the caller's business.
     """
     raw = str(value or "").strip()
     if not raw:
@@ -310,8 +310,8 @@ def whisper_where(device, ui=None):
 def gigaam_where(ui=None):
     """Where GigaAM runs: the CPU build of torch the installer pins.
 
-    GPU torch is a separate decision and a separate card; this is the
-    warning the wizard shows, not a new install route (card-432).
+    GPU torch is a separate decision; this is the
+    warning the wizard shows, not a new install route.
     """
     return installer_text(ui or installer_language(), "gigaam_where_cpu")
 
@@ -334,7 +334,7 @@ def input_devices():
     """Capture endpoint names from winmm - the list the system Python can read.
 
     The master opens before the product's .venv exists and sounddevice lives
-    only there, so the list comes from winmm through ctypes (card-456). It
+    only there, so the list comes from winmm through ctypes. It
     returns the MME name, byte for byte the name sounddevice reports for the
     same endpoint, so ``config.find_input_device`` finds the stored value
     later. Off Windows or with no capture endpoint the list is empty and the
@@ -410,11 +410,11 @@ def _console_mic(raw, names, ui, write):
 def _choose_dialog(tk, root, ui, device, language):
     """The wizard: one dropdown per engine, the microphone, the language.
 
-    Each list holds the engine's models plus "do not download" (card-456):
+    Each list holds the engine's models plus "do not download":
     one value each, large-v3-turbo and v4_rnnt preselected, and a GigaAM-only
     or Whisper-only set stays reachable through the "do not download" entry.
     Both lists at "do not download" is not a choice: the window stays open
-    with the reason (card-436). The microphone list is the winmm read and
+    with the reason. The microphone list is the winmm read and
     "System default" is the empty value config.find_input_device already
     understands; a microphone menu left untouched answers None, so an
     existing config keeps its stored device instead of being blanked.
@@ -489,7 +489,7 @@ def _choose_dialog(tk, root, ui, device, language):
     result = {}
 
     def _install():
-        # one value per engine; both "do not download" is no choice (card-436)
+        # one value per engine; both "do not download" is no choice
         ids = []
         for var in picked.values():
             value = str(var.get())
@@ -531,7 +531,7 @@ def _choose_dialog(tk, root, ui, device, language):
 def choose_setup(log=None, device="cuda", language="en"):
     """Interactive model, microphone and language pick without flags.
 
-    A Tk dialog with one dropdown per engine (card-456): large-v3-turbo and
+    A Tk dialog with one dropdown per engine: large-v3-turbo and
     v4_rnnt selected on any machine, CUDA or not, "do not download" leaving
     an engine out, and the placement lines beside the groups saying where
     recognition runs. The console fallback repeats the two numbered lists
@@ -582,7 +582,7 @@ def choose_setup(log=None, device="cuda", language="en"):
             picks.append(pick)
     write(installer_text(ui, "gigaam_line"))
     if not picks:
-        # zero models across both engines is still not a choice (card-436)
+        # zero models across both engines is still not a choice
         write("   [!] " + installer_text(ui, "no_models_selected"))
         picks = defaults
     raw = input(installer_text(ui, "console_mic", n=len(names),
@@ -596,7 +596,7 @@ def choose_setup(log=None, device="cuda", language="en"):
 
 
 def add_model_flags(parser):
-    """The model-selection flags (--model help moved here, card-432)."""
+    """The model-selection flags."""
     parser.add_argument("--model", default="",
                         help="the active Whisper model; one model, the "
                              "dialog never opens (default: ask - "
@@ -617,7 +617,7 @@ def add_model_flags(parser):
 def _one_per_engine(ids):
     """Refuse a second model of one engine by name, before any write.
 
-    card-456: one model per engine; --model and --models together obey the
+    One model per engine; --model and --models together obey the
     same rule, and the refusal names the engine and both ids.
     """
     for engine in ("whisper", "gigaam"):
@@ -634,9 +634,9 @@ def models_from_args(args):
     """The explicit flag selection in the dialog's shape.
 
     None when no flag is given (the caller decides between the dialog and
-    the defaults). --model alone is card-430's contract: exactly one Whisper
+    the defaults). --model alone selects exactly one Whisper
     model, no window, no GigaAM weights. --models takes at most one model
-    per engine (card-456): a second of one engine is refused by name before
+    per engine: a second of one engine is refused by name before
     anything is written. --input-device alone closes the window on the
     default pair and carries the chosen microphone. An unknown id raises
     before anything is written.
@@ -689,7 +689,7 @@ class ProgressWindow:
     progress lines in the install log, never a crash. The worker thread
     fills the store-shaped progress dict, the window polls it on ``after``
     ticks, and Cancel arms the current download's event only - one object
-    per download, two roots never open together (card-432).
+    per download, two roots never open together.
     """
 
     def __init__(self, log=None, poll_ms=120):
@@ -979,9 +979,9 @@ def check_disk(target, models, available=None):
 
     ``models`` is the id set of both engines (a single id still passes); the
     sum is checked once here, not per download: by the time the store runs,
-    the app, the venv and pip have already been written (card-432).
+    the app, the venv and pip have already been written.
 
-    The store's slots are read here too (card-456): a model that would be a
+    The store's slots are read here too: a model that would be a
     second one on its engine, or a third on disk, is refused by name before
     the first write instead of surfacing as a download-time refusal. An
     entry already on disk (or shared in the Hugging Face cache) takes none,

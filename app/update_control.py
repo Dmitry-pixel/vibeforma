@@ -9,8 +9,7 @@ WinDLL at import time).
 
 A running check or install spins a small arc beside the status and counts
 the install's clock from ``svc.live["update_started"]`` -- the same stamp
-the panel reads -- so the header never looks frozen while it works
-(card-426).
+the panel reads -- so the header never looks frozen while it works.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""History window: re-recognizing one entry with the wider pass (card-267).
+"""History window: re-recognizing one entry with the wider pass.
 
 The button needs exactly one selected entry whose WAV is really on disk; the
 pass runs in a worker thread with a temporary ASR and the existing

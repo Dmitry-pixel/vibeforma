@@ -1,6 +1,6 @@
 """Language hint: the pinned language stays, the HUD names the mismatch.
 
-Card-249 closes B9: the engine's language reading used to be thrown away, so
+The engine's language reading used to be thrown away, so
 a person dictating English with Russian pinned heard nothing about the
 mismatch. The final dictation pass now keeps a detection reading, the service
 publishes it, and the HUD shows "looks like X (..%), Y is pinned (..%)" while

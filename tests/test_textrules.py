@@ -1,4 +1,4 @@
-"""Text rules: backtrack, spoken lists and the opt-in pipeline (card-188)."""
+"""Text rules: backtrack, spoken lists and the opt-in pipeline."""
 import json
 import sys
 import types
@@ -124,7 +124,7 @@ def test_lists_turn_a_spoken_row_into_a_numbered_list(text, expected):
     assert textrules.lists(text) == expected
 
 
-# -- the last item keeps its closing mark (card-370 F4) ---------------------
+# -- the last item keeps its closing mark ----------------------------------
 @pytest.mark.parametrize("mark", ["?", "!", "\u2026"])
 def test_the_last_item_keeps_its_closing_mark(mark):
     # "First, bread, second, milk{mark} And bye." -- the mark belongs to the
@@ -211,7 +211,7 @@ def test_pipeline_order_in_the_service_source():
     source = SERVICE.read_text(encoding="utf-8")
     dictionary_at = source.index("dictionary.apply(")
     rules_at = source.index("textrules.apply(")
-    snippet_at = source.index("snippets (card-181)")
+    snippet_at = source.index("snippets.apply(")
     draft_at = source.index("self._show_draft(")
     insert_at = source.index("insert_mod.insert_text(")
     assert dictionary_at < rules_at < snippet_at < draft_at < insert_at

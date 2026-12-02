@@ -19,6 +19,17 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "tools", "build_release.py")
+CLEANLINESS_SCRIPT = os.path.join(ROOT, "tools", "check_code_cleanliness.py")
+
+
+def _copy_build_tools(tmp_path):
+    """Copy build_release.py and its sibling cleanliness helper into tmp_path."""
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(CLEANLINESS_SCRIPT, str(tools_dir / "check_code_cleanliness.py"))
+    script = tools_dir / "build_release.py"
+    shutil.copy(SCRIPT, str(script))
+    return script
 
 
 def load_module():
@@ -112,9 +123,7 @@ def test_check_passes_with_personal_files(tree, monkeypatch, capsys):
 
 def test_check_passes_with_personal_files_as_a_subprocess(tmp_path):
     make_tree(str(tmp_path), extra=("app/history.jsonl",))
-    script = tmp_path / "tools" / "build_release.py"
-    script.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(SCRIPT, str(script))
+    script = _copy_build_tools(tmp_path)
     proc = subprocess.run([sys.executable, str(script), "--check"],  # noqa: S603 - fixed script built inside the tmp dir
                           capture_output=True, text=True)
     assert proc.returncode == 0
@@ -139,9 +148,7 @@ def test_unexpected_file_fails_collect(tree, rel):
 
 def test_check_fails_loud_as_a_subprocess(tmp_path):
     make_tree(str(tmp_path), extra=("app/scratch.txt",))
-    script = tmp_path / "tools" / "build_release.py"
-    script.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(SCRIPT, str(script))
+    script = _copy_build_tools(tmp_path)
     proc = subprocess.run([sys.executable, str(script), "--check"],  # noqa: S603 - fixed script built inside the tmp dir
                           capture_output=True, text=True)
     assert proc.returncode != 0

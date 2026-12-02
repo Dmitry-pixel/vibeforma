@@ -42,7 +42,7 @@ TEXT_SUFFIXES = {
 
 ALLOWED_DIRS = (
     "app/locales/",
-    # The vendored GigaAM package (MIT, card-398) ships verbatim: its one
+    # The vendored GigaAM package (MIT) ships verbatim: its one
     # Cyrillic line is the yo/ye normalization data of a Russian ASR model.
     "app/gigaam/",
 )
@@ -159,7 +159,7 @@ def test_whole_history_is_english() -> None:
     )
 
 
-# Regression guards for the documentation audit (card-354 wave 4, card-397):
+# Regression guards for the documentation audit:
 # the READMEs, the troubleshooting guide and the CLI help must describe the
 # current behavior, the real network contacts, the real layout and the full
 # list of supported media.

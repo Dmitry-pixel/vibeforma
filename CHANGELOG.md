@@ -1,3 +1,14 @@
+## 0.5.21 — 2026-12-02
+
+### Changed
+- **Code cleanliness and pre-release gate.** Removed internal task-tracker
+  references and measurement dates from source comments and docstrings across
+  `app/`, `tools/`, `tests/`, and installer scripts.
+- **Automated cleanliness checks.** Added `tools/check_code_cleanliness.py`
+  (`--check` / `--fix`), wired it into `tools/build_release.py` as a
+  pre-release gate, and added `tests/test_code_cleanliness.py` to the test
+  suite.
+
 ## 0.5.20 — 2026-12-02
 
 ### Added

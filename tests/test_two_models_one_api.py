@@ -1,6 +1,6 @@
 """One pair, one API: the installer, the settings and HTTP read the same disk.
 
-The assembly test of card-454. A pair of models (one Whisper, one GigaAM)
+A pair of models (one Whisper, one GigaAM)
 written by the wizard is what the settings mark, what /capabilities promises
 and what the one API answers on the active model; deleting the checkpoint
 that is not dictating frees its slot and leaves the other engine answering.

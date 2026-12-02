@@ -10,6 +10,12 @@ import re
 import shutil
 import sys
 import zipfile
+from pathlib import Path
+
+_TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+import check_code_cleanliness  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(ROOT, "app")
@@ -199,6 +205,14 @@ def collect(version):
             raise SystemExit("build: app/main.py lost the --selftest gate")
     if not os.path.getsize(os.path.join(ROOT, "test_ru.wav")):
         raise SystemExit("build: test_ru.wav is empty")
+    findings = check_code_cleanliness.scan_repo(Path(ROOT))
+    if findings:
+        preview = "\n".join(
+            f"  {item.path}:{item.line}: {item.message}" for item in findings[:20]
+        )
+        raise SystemExit(
+            f"build: code cleanliness check failed ({len(findings)} finding(s)):\n{preview}"
+        )
     return files
 
 

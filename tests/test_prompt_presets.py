@@ -3,8 +3,8 @@
 Whisper's ``initial_prompt`` seeds the first window with the language preset;
 a language missing from ``PROMPT_PRESETS`` silently dictates without
 punctuation. The key set is compared by name against the menu
-(``config.LANGS`` - ``LANG_NAMES`` now also names the GigaAM-only languages,
-card-431), so dropping any one menu language fails the test.
+(``config.LANGS`` - ``LANG_NAMES`` now also names the GigaAM-only languages),
+so dropping any one menu language fails the test.
 """
 import re
 

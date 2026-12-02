@@ -53,8 +53,7 @@ def github_install_command(target_env=UPDATE_TARGET_ENV,
     The target folder and the verified local zip/sums travel through the
     environment, so a path with spaces or quotes never becomes part of the
     command line. The model is optional and comes last: with it named, the
-    installer takes the choice instead of opening its setup dialog
-    (card-406).
+    installer takes the choice instead of opening its setup dialog.
     """
     script = ("$s = irm '" + BOOTSTRAP_URL + "'; "
               "& ([scriptblock]::Create($s)) "

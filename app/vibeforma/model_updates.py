@@ -13,8 +13,7 @@ The replacement is transactional: the new revision is downloaded into a
 temporary folder inside ``MODELS_DIR`` (the same volume, so the final swap is
 a rename), validated by ``asr._model_folder_problem``, and swapped in while
 the previous folder becomes a backup. After the caller has loaded the new
-model the backup is kept as ``previous-<model>-<revision>`` (the human's
-decision, card-308): a rollback is a folder swap, never a re-download; any
+model the backup is kept as ``previous-<model>-<revision>``: a rollback is a folder swap, never a re-download; any
 failure before that puts the previous folder back in place.
 """
 from __future__ import annotations
@@ -65,7 +64,7 @@ class ModelCheckError(RuntimeError):
     """No installed model revision resolved this pass.
 
     The result is unknown, not "latest": the caller keeps the previous
-    offer as it is, and the pass writes no ``last_check`` (card-354 F50).
+    offer as it is, and the pass writes no ``last_check``.
     """
 
 
@@ -109,8 +108,7 @@ def write_marker(folder: str, repo: str, revision: str,
 # -- durable check state ---------------------------------------------------
 # One lock for every read-modify-write of the durable state file: a pass
 # runs on a background thread and writes its snapshot after the network,
-# so a "Not now" click from the UI thread must not be lost under it
-# (card-354 F54).
+# so a "Not now" click from the UI thread must not be lost under it.
 _STATE_LOCK = threading.Lock()
 
 
@@ -288,12 +286,12 @@ def check_catalog(cfg: dict[str, Any], *, models_dir: str, data_dir: str,
         offers.append(UpdateOffer(model=model, repo=repo, revision=remote))
     if asked and not resolved:
         # An offline pass learned nothing: no last_check, so the next
-        # background pass is not deferred by it (card-354 F50).
+        # background pass is not deferred by it.
         raise ModelCheckError(
             "no installed model revision resolved this pass")
     with _STATE_LOCK:
         # Re-read before writing: a "Not now" click landed its own save
-        # while this pass was on the network (card-354 F54).
+        # while this pass was on the network.
         merged = load_state(path)
         merged["last_check"] = stamp
         for model, revision in state["baseline"].items():
@@ -378,8 +376,8 @@ class ModelUpdateTransaction:
     def commit(self) -> None:
         """Write the marker for the installed revision and keep the backup.
 
-        The previous revision stays on disk as ``previous-<model>-<revision>``
-        (the human's decision, card-308): an update that loads fine but
+        The previous revision stays on disk as ``previous-<model>-<revision>``:
+        an update that loads fine but
         behaves worse can be rolled back without re-downloading - swap the
         folder names, or just delete the kept folder to reclaim the space.
         """
@@ -417,8 +415,7 @@ class ModelUpdateTransaction:
         Best effort: when the new folder refuses to go (an open file on
         Windows) the restore cannot replace it, and that error is logged,
         never raised on - the caller's failure handling must run to the
-        end, and the weights stay readable in the backup folder
-        (card-354 F57).
+        end, and the weights stay readable in the backup folder.
         """
         try:
             if self.swapped and os.path.isdir(self.target):

@@ -493,7 +493,7 @@ def _bootstrap_call(svc, monkeypatch):
 
 
 def test_the_configured_model_travels_to_the_bootstrap(monkeypatch):
-    """card-406: with a catalog model named, the installer takes it and
+    """With a catalog model named, the installer takes it and
     opens no setup dialog."""
     svc = service("notify")
     svc.cfg["model"] = "large-v3-turbo"

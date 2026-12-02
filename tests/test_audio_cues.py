@@ -43,7 +43,7 @@ def _take_recorder(log, on_chunk=None, **cfg_over):
 
 # -- the take buffer: a chunk rejected during stop() reaches the result ----
 def test_a_chunk_rejected_mid_stop_lands_in_the_final_buffer():
-    """The card-354 F1 race, judged by its outcome: the receiver blocks for
+    """The stop/handoff race, judged by its outcome: the receiver blocks for
     3 s and then rejects the chunk, and stop() arrives while the handoff is
     still open. The monitor join alone is 2 s, so the piece is returned by
     stop() only because stop() waits the handoff out and drains it from the
@@ -91,8 +91,7 @@ def test_stop_gives_up_a_receiver_past_the_wait_and_says_lost(monkeypatch):
     """When the settle window runs out with the handoff still open, stop()
     must return on time (bounded by the wait, not by the hung receiver) and
     the eventual rejection must be logged as lost. An honest loss at the
-    limit is the accepted fallback; claiming the chunk was kept is not
-    (card-354 F1)."""
+    limit is the accepted fallback; claiming the chunk was kept is not."""
     np = pytest.importorskip("numpy")
     log = _TakeLog()
     entered = threading.Event()
@@ -154,7 +153,7 @@ def test_an_instant_reject_still_returns_to_the_live_buffer():
 # -- the config limits: a string must not break the auto-stop (F5) ---------
 def test_numeric_string_take_limits_are_coerced():
     """A number written as a string in a hand-edited config.json is compared
-    as a number, so the length limit still closes the take (card-354 F5)."""
+    as a number, so the length limit still closes the take."""
     log = _TakeLog()
     stops: list[str] = []
     audio, rec = _take_recorder(log, None, continuous=False,
@@ -172,8 +171,7 @@ def test_numeric_string_take_limits_are_coerced():
 def test_non_numeric_take_limits_fall_back_to_the_defaults():
     """A non-number where a limit belongs must not raise inside the monitor
     (which would silently disable the auto-stop and fill the log with
-    tracebacks); it falls back to the default and still closes the take
-    (card-354 F5)."""
+    tracebacks); it falls back to the default and still closes the take."""
     log = _TakeLog()
     stops: list[str] = []
     audio, rec = _take_recorder(log, None, continuous=False,
@@ -204,7 +202,7 @@ def test_non_numeric_take_limits_fall_back_to_the_defaults():
     assert quiet == ["silence"]
 
 
-# -- live publication for the HUD speech dot (card-383, audit F6) ---------
+# -- live publication for the HUD speech dot ---------------------------------
 def test_the_take_publishes_level_and_vad_and_stop_clears_them():
     """The HUD dot reads live["vad"]: _ingest publishes both values every
     frame, and stop() leaves no stale probability lit after the take."""

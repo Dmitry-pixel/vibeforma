@@ -74,7 +74,7 @@ PILL_FACT_FG = "#9CC4F0"
 def engines_note(port, ids, label):
     """The recognition note for the settings tab, without Tk.
 
-    The local API has one address (card-458); ``ids`` names the engines that
+    The local API has one address; ``ids`` names the engines that
     can answer now and ``label`` maps an engine id to its human name.
     """
     names = "; ".join(label(engine_id) for engine_id in ids)
@@ -154,7 +154,7 @@ def phase_text(tr, p):
 
 
 def cuda_available():
-    """Whether this machine's torch can run CUDA; an absent torch is no (card-407).
+    """Whether this machine's torch can run CUDA; an absent torch is no.
 
     The venv may hold a cpu build or no torch at all, so the probe never
     raises: the header states what runs, not what the config asked for.
@@ -189,7 +189,7 @@ def engine_accel_label(cfg, torch_cuda=None, cuda_devices=None):
     GigaAM runs on the torch build the installer ships (a CPU build today);
     Whisper runs on CTranslate2, which may see CUDA even when torch cannot.
     A config that asks for cuda where the runtime has no device is printed
-    as the CPU it will use, never as the wish (card-426).
+    as the CPU it will use, never as the wish.
     """
     cfg = cfg or {}
     engine = str(cfg.get("engine") or "").strip().lower()
@@ -211,7 +211,7 @@ def engine_accel_label(cfg, torch_cuda=None, cuda_devices=None):
 GIGAAM_HEADER_NAMES = {
     "v4_rnnt": "GigaAM 4 \u00b7 RNNT",
     "v4_ctc": "GigaAM 4 \u00b7 CTC",
-    # The third checkpoint (card-431): the header names it, never "GigaAM 4".
+    # The third checkpoint: the header names it, never "GigaAM 4".
     "multilingual_v2_rnnt": "GigaAM Multilingual-v2 \u00b7 RNNT",
 }
 WHISPER_HEADER_NAMES = {
@@ -223,7 +223,7 @@ WHISPER_HEADER_NAMES = {
 
 
 def header_model_name(cfg):
-    """The active model in human words for the header (card-414).
+    """The active model in human words for the header.
 
     GigaAM names its checkpoint, Whisper its catalog entry; a local folder or
     a repo id shows its own last segment, since the catalog has no blurb for
@@ -242,7 +242,7 @@ def header_model_name(cfg):
 
 
 def model_on_disk(name, engine=None):
-    """Whether the engine's files for this model are on disk already (card-407).
+    """Whether the engine's files for this model are on disk already.
 
     A folder value is on disk when ``model_folders.folder_problem`` finds
     nothing wrong; a catalog name when VibeForma's own copy under
@@ -271,13 +271,13 @@ def model_state_key(name, engine=None):
 
 
 # The causes the window can name on its own. A download that never finished
-# keeps the wording card-408 already ships; any other reason is journal text.
+# keeps the download-error wording; any other reason is journal text.
 SWITCH_REASON_KEYS = ("notify.model_download_failed",
                       "model.whisper_not_installed")
 
 
 def switch_failed_line(tr, switch):
-    """The line a failed model switch leaves in the model block (card-407).
+    """The line a failed model switch leaves in the model block.
 
     ``switch`` is the service's ``live["model_switch"]``: the pick, whether it
     loaded and the reason. A reason that is a shipped key is spelled out
@@ -612,8 +612,7 @@ class SettingsWindow:
 
         The config dict is shared with the service and written only after a
         switch succeeded, so reading it here makes the header honest during
-        a load and after a tray switch; the lines are set only when changed
-        (card-414, card-426).
+        a load and after a tray switch; the lines are set only when changed.
         """
         label = getattr(self, "header_model", None)
         if label is None:
@@ -905,7 +904,7 @@ class SettingsWindow:
                   self._opt(f, self.v_source, list(self._source_by_name)))
         self._note(f, self.tr("settings.note_source"))
         # The input device belongs beside the sound source: it is chosen for
-        # this take, and the System tab no longer repeats it (card-407). The
+        # this take, and the System tab no longer repeats it. The
         # tab builds against a service without audio too, where the system
         # default is the only truthful entry.
         getter = getattr(getattr(self, "svc", None), "input_device_names", None)
@@ -949,8 +948,8 @@ class SettingsWindow:
                       cursor="hand2").pack(side="left", padx=(0, 6))
         self._full(f, self.recordings_folder_btns)
         self._note(f, self.tr("settings.note_recordings_folder"))
-        # The preset owns the final dictation pass's beam and temperature
-        # (card-265); the window shows no raw temperature, so nothing here
+        # The preset owns the final dictation pass's beam and temperature;
+        # the window shows no raw temperature, so nothing here
         # can override the chosen preset.
         self._head(f, self.tr("settings.g_quality"))
         self._quality_by_name = {
@@ -1099,22 +1098,22 @@ class SettingsWindow:
         # -- tab: model & language --------------------------------------------
         self._build_engine_block(f)
         # One dropdown per engine, each marking the model that lies on disk
-        # and goes into dictation, plus the leftovers of older installs
-        # (card-457). This is the settings' view of the installer's own store.
+        # and goes into dictation, plus the leftovers of older installs.
+        # This is the settings' view of the installer's own store.
         self._build_language_models_block(f)
         # The selected engine's own model sits right under the engine row: one
         # block, and a switch redraws only that block.
         self._build_model_block(f)
         # Files, the HTTP API and history re-recognition stay on Whisper even
         # while dictation runs on GigaAM: the fact belongs to the tab, not to
-        # one engine's block (card-407).
+        # one engine's block.
         self._note(f, self.tr("model.scope_whisper"))
         self._head(f, self.tr("settings.g_lang"))
         lang_pairs = [(LANG_NAMES.get(x, x), x) for x in LANGS]
         # The tags beyond LANGS that the GigaAM checkpoints accept (kk, ky,
-        # ... card-431): the label-to-code map _save writes must carry them
+        # etc.): the label-to-code map _save writes must carry them
         # too, or a pinned Multilingual-v2 language could not reach the
-        # dictation (card-433).
+        # dictation.
         for codes in engine_catalog.GIGAAM_MODEL_LANGUAGES.values():
             lang_pairs.extend((LANG_NAMES.get(code, code), code)
                               for code in codes)
@@ -1123,7 +1122,7 @@ class SettingsWindow:
         cur_l_disp = next((d for d, cd in lang_pairs if cd == cur_l), cur_l)
         self.v_lang = tk.StringVar(value=cur_l_disp)
         # A menu, not an OptionMenu: an engine that cannot take a language
-        # keeps the entry visible and disabled with its reason (card-400).
+        # keeps the entry visible and disabled with its reason.
         self.lang_button = tk.Menubutton(
             f, text=cur_l_disp, font=("Segoe UI", 10), fg=FG, bg=FIELD_BG,
             activebackground="#2A2F38", activeforeground=FG, relief="flat",
@@ -1152,7 +1151,7 @@ class SettingsWindow:
         self.win.after(700, self._poll_dictation_rows)
 
 
-    # -- the language-model store (card-433, card-457) -----------------------
+    # -- the language-model store --------------------------------------------
     def _gigaam_ckpt(self):
         """The checkpoint the config pins; the default when it names none."""
         return str(self.cfg.get("gigaam_model") or DEFAULTS["gigaam_model"])
@@ -1161,7 +1160,7 @@ class SettingsWindow:
         """Row names straight from the catalogs: no per-model keys to ship.
 
         Whisper rows take the shipped ``models.desc.<id>`` blurbs, GigaAM
-        rows the shipped ``gigaam.model.<id>`` labels (card-433): the list
+        rows the shipped ``gigaam.model.<id>`` labels: the list
         introduces no new name keys and shows no raw ids.
         """
         names = {}
@@ -1184,7 +1183,7 @@ class SettingsWindow:
         return f"{entry.id} \u2014 {self.tr('model.size_gb', gb=entry.gb)}"
 
     def _engine_active_id(self, engine):
-        """The one model of this engine the surface marks (card-457).
+        """The one model of this engine the surface marks.
 
         The config's own choice wins while its files are usable (on this
         disk or in the shared cache): it is the model the next dictation
@@ -1207,7 +1206,7 @@ class SettingsWindow:
         return on_disk[0].id if len(on_disk) == 1 else ""
 
     def _language_model_active(self, entry):
-        """Whether this entry is the one model its engine marks (card-457)."""
+        """Whether this entry is the one model its engine marks."""
         return entry.id == self._engine_active_id(entry.engine)
 
     def _build_language_models_block(self, f):
@@ -1215,9 +1214,9 @@ class SettingsWindow:
 
         Each dropdown lists the engine's catalog with sizes and marks the
         model that lies on disk and goes into dictation; picking an absent
-        model is a download through card-455's store, picking a present one
+        model is a download through the model store, picking a present one
         makes it the engine's choice. Leftovers of older installs stay on
-        their own list and are only ever removed by hand (card-457).
+        their own list and are only ever removed by hand.
         """
         self._head(f, self.tr("model.manager_g"))
         self._note(f, self.tr("model.manager_note"))
@@ -1311,7 +1310,7 @@ class SettingsWindow:
 
         A download, a delete, a switch made here or in the tray all move the
         same facts; the widgets re-read ``model_store`` and the config
-        instead of trusting what they showed a minute ago (card-457).
+        instead of trusting what they showed a minute ago.
         """
         pickers = getattr(self, "language_pickers", None)
         if not pickers:
@@ -1342,7 +1341,7 @@ class SettingsWindow:
 
         The click goes to the service, which refuses the model of the
         current dictation with ``ModelInUse`` and the advice to switch the
-        engine; the hint already carries that advice (card-457).
+        engine; the hint already carries that advice.
         """
         entry = model_catalog.by_id(active_id) if active_id else None
         hint = cells["hint"]
@@ -1446,7 +1445,7 @@ class SettingsWindow:
         Dictation on that engine swaps it through the service (the same
         gated switch the settings always had); the other engine's value is
         written for the next switch, since its switch refuses while it does
-        not dictate (card-457).
+        not dictate.
         """
         svc = getattr(self, "svc", None)
         engine = entry.engine
@@ -1589,7 +1588,7 @@ class SettingsWindow:
         return ""
 
 
-    # -- dictation engine (card-400) -----------------------------------------
+    # -- dictation engine ----------------------------------------------------
     def _cfg_language(self):
         """The language the config pins; the shared dictation/file language."""
         return str(self.cfg.get("language") or "en")
@@ -1676,7 +1675,7 @@ class SettingsWindow:
             self._engine_pending = engine_id
 
     def _build_model_block(self, f):
-        """The chosen engine's model, one block under the engine row (card-407).
+        """The chosen engine's model, one block under the engine row.
 
         Both variants are built once and only the current engine's is
         gridded, so a switch is a regrid, never a rebuild: the rows keep
@@ -1698,7 +1697,7 @@ class SettingsWindow:
         """Grid only the chosen engine's model block; the other one hides.
 
         The engine may be switched from the tray as well, so the caller passes
-        the service's current engine when it polls (card-407).
+        the service's current engine when it polls.
         """
         if not hasattr(self, "whisper_box"):
             return
@@ -1714,7 +1713,7 @@ class SettingsWindow:
     def _build_whisper_model_block(self, f):
         """Whisper's active model, its folders and the revision updates.
 
-        The choice itself lives in the Whisper dropdown above (card-457):
+        The choice itself lives in the Whisper dropdown above:
         this block only names the model the config holds, its files and the
         folders a person may add, so one engine never shows two choosers.
         """
@@ -1729,8 +1728,7 @@ class SettingsWindow:
                              sticky="w", padx=self._px(16))
         self.rows[f] = self.rows.get(f, 0) + 1
         # The row says whether these files are already here: a pick that still
-        # has to download is the fact behind a first switch that takes minutes
-        # (card-407).
+        # has to download is the fact behind a first switch that takes minutes.
         self.model_state = tk.Label(f, text="", font=("Segoe UI", 9),
                                     fg=DIM, bg=BG, wraplength=self._px(400),
                                     justify="left", anchor="w")
@@ -1792,7 +1790,7 @@ class SettingsWindow:
     def _build_gigaam_block(self, f):
         """GigaAM's active checkpoint: its name, state and availability.
 
-        The choice lives in the GigaAM dropdown above (card-457); this block
+        The choice lives in the GigaAM dropdown above; this block
         only names the checkpoint the config holds and whether its weights
         are here, so both engines show one chooser in one place.
         """
@@ -1848,7 +1846,7 @@ class SettingsWindow:
         """Fill the language menu with exactly the checkpoint's set.
 
         GigaAM lists the languages of the chosen checkpoint — twenty-one on
-        Multilingual-v2, two on v4 (card-433): the global ``LANGS`` frame
+        Multilingual-v2, two on v4: the global ``LANGS`` frame
         would hide tags the API already accepts. Whisper keeps ``LANGS``.
         A pinned language outside the drawn set stays visible and disabled
         with its reason: a checkpoint switch never erases it silently.
@@ -1891,7 +1889,7 @@ class SettingsWindow:
         """A menu choice: only a language the live checkpoint can take.
 
         The check follows the chosen checkpoint, not just the engine: kk
-        reaches the row on Multilingual-v2 and never on v4 (card-433).
+        reaches the row on Multilingual-v2 and never on v4.
         """
         if not engine_catalog.supports_language(self._engine_code(), code,
                                                 self._gigaam_ckpt()):
@@ -1930,7 +1928,7 @@ class SettingsWindow:
             # The checkpoint can move while the engine stays GigaAM (a
             # switch here or in the tray): the language set belongs to the
             # checkpoint, so a moved one rebuilds the menu without an
-            # engine change (card-433).
+            # engine change.
             if (engine == engine_catalog.GIGAAM
                     and getattr(self, "_gigaam_drawn", None)
                     != self._gigaam_ckpt()):
@@ -1964,7 +1962,7 @@ class SettingsWindow:
         self.win.after(600, self._poll_dictation_rows)
 
 
-    # -- model revision updates (card-273) -----------------------------------
+    # -- model revision updates ----------------------------------------------
     def _build_model_update_block(self, f):
         """The revision proposal, the Update button and the manual check."""
         self._head(f, self.tr("model.update_g"))
@@ -2078,7 +2076,7 @@ class SettingsWindow:
 
 
 
-    # -- local model folders (card-264) --------------------------------------
+    # -- local model folders -------------------------------------------------
     def _folder_state(self, problem):
         """The localized validity mark for a folder problem code."""
         if problem is None:
@@ -2839,7 +2837,7 @@ class SettingsWindow:
         The switch worker puts the previous model back in the shared config
         when loading fails, so mirroring it here keeps the Active model field
         and the current mark truthful; the outcome in ``svc.live`` says which
-        model stayed and why the pick did not take (card-407).
+        model stayed and why the pick did not take.
         """
         live = getattr(self.svc, "live", None) or {}
         switch = dict(live.get("model_switch") or {})
@@ -2972,7 +2970,7 @@ class SettingsWindow:
             text = self.tr("dictionary.preview_same", text=result)
         self.dic_status.configure(text=text)
 
-    # -- app profiles (card-252) ---------------------------------------------
+    # -- app profiles --------------------------------------------------------
     def _profile_fields(self):
         """The three target fields as one raw profile, cleaned on its own."""
         return {
@@ -3182,7 +3180,7 @@ class SettingsWindow:
                          trigger=entry["trigger"]))
 
     def _reset_profiles(self):
-        """The Reset button clears the by-app list (card-252)."""
+        """The Reset button clears the by-app list."""
         self.app_profiles = []
         self._clear_profile_fields()
         self._refresh_profiles()
@@ -3302,7 +3300,7 @@ class SettingsWindow:
                     indexes.append(index)
         return indexes
 
-    # -- re-recognition of one entry (card-267) ------------------------------
+    # -- re-recognition of one entry -----------------------------------------
     def _history_retry_path(self, record):
         """The record's WAV path while the file is really there, else "".
 
@@ -3374,7 +3372,7 @@ class SettingsWindow:
 
         The engine path is the existing one from the tray's re-recognition:
         a temporary ASR is loaded, asked for the same take and released.
-        The pass itself is ``ASR.retranscribe`` (card-247: beam 10,
+        The pass itself is ``ASR.retranscribe`` (beam 10,
         temperature 0), never a second wide search written here. Only the
         engine's raw text and its confidence reading are kept: the
         dictionary, text rules, snippets and voice actions are not applied,
@@ -3566,7 +3564,7 @@ class SettingsWindow:
         with contextlib.suppress(Exception):
             name = self.v_model.get()
             if not str(name).strip():
-                # "No Whisper model selected" (card-451): an empty config is
+                # "No Whisper model selected": an empty config is
                 # a state to name, not a model whose files could be on disk.
                 self.model_desc.configure(text="")
                 if hasattr(self, "model_state"):

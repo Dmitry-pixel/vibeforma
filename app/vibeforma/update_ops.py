@@ -28,7 +28,7 @@ UPDATE_SOURCE_CHECKOUT = "source_checkout"
 UPDATE_ERROR = "error"
 UPDATE_INSTALL_FAILED = "install_failed"
 # The install succeeded but the relaunch spawn did not start: the new files
-# are on disk and a manual launch picks them up (card-354 F55).
+# are on disk and a manual launch picks them up.
 UPDATE_INSTALLED_NO_RESTART = "installed_no_restart"
 
 # The bootstrap runs pip and the model step: half an hour is generous for a
@@ -51,7 +51,7 @@ def interrupted_install(marker: dict[str, Any], version: str) -> bool:
 
     The installer writes the marker last and leaves ``complete: false``
     until it finishes, so a killed install leaves that record behind for
-    exactly one version and the next start can name it (card-406).
+    exactly one version and the next start can name it.
     """
     if marker.get("complete"):
         return False
@@ -60,7 +60,7 @@ def interrupted_install(marker: dict[str, Any], version: str) -> bool:
 
 
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
-    """Kill the bootstrap and everything it spawned (card-354 F53).
+    """Kill the bootstrap and everything it spawned.
 
     Killing only the direct child leaves install.py and pip holding the
     inherited pipes, so the worker's next communicate() would still wait for
@@ -85,8 +85,7 @@ class UpdateActions(ServiceHost):
         background failure leaves an earlier result as it is. Any exception
         ends the check as a failure: the http.client errors of a broken
         response are not OSError, and a manual check whose worker thread died
-        would strand the header in ``checking`` with a disabled button
-        (card-354 F51).
+        would strand the header in ``checking`` with a disabled button.
         """
         try:
             self._check_github(notify_latest)
@@ -271,7 +270,7 @@ class UpdateActions(ServiceHost):
             import updater
             self._set_state(STATE_UPDATING)
             # The panel reads this shared stamp: 0.0 means no install, the
-            # monotonic start feeds its "mm:ss" clock (card-406).
+            # monotonic start feeds its "mm:ss" clock.
             self.live["update_started"] = time.monotonic()
             if self.tray:
                 self.tray.notify(self.tr("notify.update_applying", ver=tag))
@@ -290,8 +289,7 @@ class UpdateActions(ServiceHost):
                 model = str(self.cfg.get("model") or "")
                 # install.py refuses a model outside its catalog with exit 1,
                 # so a custom or local model never travels: the installer
-                # then keeps the model of config.json and opens no dialog
-                # (card-406).
+                # then keeps the model of config.json and opens no dialog.
                 known_model = model if model in model_catalog.MODELS else ""
                 if known_model:
                     env[updater.UPDATE_MODEL_ENV] = known_model
@@ -362,7 +360,7 @@ class UpdateActions(ServiceHost):
         the install may have completed already and only a lingering child
         kept the worker waiting; the marker the installer writes last is the
         record of that. The tag ties it to this release, so the previous
-        completed install never answers for a killed attempt (card-354 F53).
+        completed install never answers for a killed attempt.
         """
         path = os.path.join(SERVICE_DIR, INSTALL_MARKER_NAME)
         try:
@@ -380,7 +378,7 @@ class UpdateActions(ServiceHost):
         The marker at the service root is the installer's own record: a
         killed bootstrap leaves ``complete: false`` for the version whose
         files are already on disk. The log line and one tray notice tell the
-        user to run the installer again instead of guessing (card-406).
+        user to run the installer again instead of guessing.
         """
         path = os.path.join(SERVICE_DIR, INSTALL_MARKER_NAME)
         try:
@@ -458,7 +456,7 @@ class UpdateActions(ServiceHost):
             self._update_failed = True
             # Not UPDATE_INSTALL_FAILED: the files really are installed, so
             # saying "not installed" would send the user to re-run an
-            # install that already succeeded (card-354 F55).
+            # install that already succeeded.
             self.update_check_state = UPDATE_INSTALLED_NO_RESTART
             self.log.error("Update %s installed, but the relaunch did not "
                            "start; the service keeps running", tag)

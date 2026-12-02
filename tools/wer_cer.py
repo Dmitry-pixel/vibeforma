@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""WER/CER reference for the local ASR engine (card-236).
+"""WER/CER reference for the local ASR engine.
 
 The corpus is ``tests/wer/manifest.json``: short ru+en recordings with the
 text that was actually spoken, plus noise, music and silence clips where no

@@ -848,7 +848,7 @@ def test_http_jobs_refuse_a_path_outside_the_roots(server, tmp_path):
 
 
 def test_http_jobs_model_matches_transcript_metadata(server, tmp_path):
-    # F82, card-458: /jobs and the transcript metadata of the same job
+    # /jobs and the transcript metadata of the same job
     # report one model line: the active engine's model, not a request choice.
     httpd, service, _cfg = server
     service.asr.model_name = "large-v3-turbo"
@@ -1140,7 +1140,7 @@ def test_pipe_client_without_a_service_reports_unavailable():
 def test_config_has_file_mode_limits_and_version():
     import config
 
-    assert config.VERSION == "0.5.20"
+    assert config.VERSION == "0.5.21"
     for key in ("file_roots", "file_max_mb", "file_max_s", "file_max_sync_s",
                 "job_keep_s", "file_word_timestamps"):
         assert key in config.DEFAULTS
@@ -1409,7 +1409,7 @@ def test_file_job_applies_file_max_s_from_config(tmp_path):
         queue.shutdown()
 
 
-# -- gigaam file mode (card-437) ---------------------------------------
+# -- gigaam file mode --------------------------------------------------
 def _write_wav(path, seconds: float, rate: int = 16000) -> str:
     """A silent 16 kHz mono 16-bit WAV of the given length, for real decodes."""
     with wave.open(str(path), "wb") as handle:
@@ -1943,7 +1943,7 @@ def test_gigaam_file_hud_labels_the_engine_and_the_named_refusals():
 
 
 def test_http_openai_reports_the_active_model_and_refuses_a_choice(server):
-    # card-458: the answer names the active model, and a request that names
+    # The answer names the active model, and a request that names
     # one gets the named refusal instead of a per-connection swap.
     httpd, _service, cfg = server
     body, ctype = _multipart({
@@ -2152,7 +2152,7 @@ def test_jobs_multipart_temp_is_deleted_after_success_error_and_refusal(
     assert not list(tmp_path.glob("_file_job_*"))
 
 
-# -- batched file mode (card-204) --------------------------------------
+# -- batched file mode -------------------------------------------------
 class _BatchedPipeline:
     """Stand-in for faster_whisper.BatchedInferencePipeline."""
 
@@ -2422,7 +2422,7 @@ def test_batched_config_defaults(tmp_path, monkeypatch):
     assert loaded["file_batch_size"] == 8
 
 
-# -- card-354 audit regressions: F46, F47 ---------------------------------
+# -- audit regressions: F46, F47 -------------------------------------------
 
 
 def test_http_openai_word_timestamps_absent_follows_config(server):
@@ -2472,9 +2472,9 @@ def test_http_openai_verbose_json_ignores_case(server):
     assert set(json.loads(payload)) == {"text"}
 
 
-# -- a Whisper-less install: the file mode refuses by name (card-449) -------
-# The reason string and its text are a contract for card-450 (HTTP) and
-# card-437 (the file engine that lifts it), so they are named here as written.
+# -- a Whisper-less install: the file mode refuses by name ------------------
+# The reason string and its text are a contract for HTTP and
+# the file engine that lifts it, so they are named here as written.
 
 REFUSAL_TEXT = "File mode is unavailable: the Whisper model is not installed"
 
@@ -2525,7 +2525,7 @@ def test_gigaam_only_file_mode_refuses_with_the_named_reason():
 
 
 def test_gigaam_only_refusal_clears_when_a_queue_arrives():
-    # The accessor reads the state, not the history: card-437's file engine
+    # The accessor reads the state, not the history: the file engine
     # makes the mode available again without clearing anything else.
     service = _gigaam_only_service()
     service.file_jobs = _jobs(cfg=dict(service.cfg), asr=_SlowASR())

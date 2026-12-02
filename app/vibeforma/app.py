@@ -670,8 +670,7 @@ def main() -> None:
     tray = tray_mod.Tray(svc, log)
     svc.attach_tray(tray)
     # A killed install leaves complete:false in the marker for the version
-    # already on disk: say so once, before any update check can speak
-    # (card-406).
+    # already on disk: say so once, before any update check can speak.
     svc.note_interrupted_install()
     hk = build_hotkey(cfg, svc, log)
     svc.attach_hotkey(hk)

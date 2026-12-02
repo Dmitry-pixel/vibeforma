@@ -93,7 +93,7 @@ def test_language_from_locale():
 
 
 def test_default_model_follows_device():
-    # card-432: large-v3-turbo is the default on any machine, CUDA or not;
+    # large-v3-turbo is the default on any machine, CUDA or not;
     # small is the lighter option, its CPU note is a text
     assert install.default_model("cpu") == install.DEFAULT_MODEL
     assert install.default_model("cuda") == install.DEFAULT_MODEL
@@ -149,8 +149,8 @@ def test_the_gigaam_payload_is_part_of_the_product():
 def test_unattended_setup_defaults(monkeypatch):
     monkeypatch.setattr(install, "stdin_tty", lambda: False)
     choice = install.choose_setup(None, "cpu", "ru")
-    # card-432: the unattended set is the wizard's, both engines, CPU too;
-    # card-456: no microphone question ran, so the stored value stays
+    # The unattended set is the wizard's, both engines, CPU too;
+    # no microphone question ran, so the stored value stays
     assert choice == {"models": ["large-v3-turbo", "v4_rnnt"],
                       "model": "large-v3-turbo",
                       "gigaam_model": "v4_rnnt", "language": "ru",

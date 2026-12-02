@@ -92,8 +92,8 @@ def folder_problem(path) -> str | None:
 def folder_of(value) -> str | None:
     """The folder a ``model`` value names, or None for a catalog name/repo id.
 
-    ``asr._model_path`` stays the one place that tells a folder from a name
-    (card-244); it is imported here so opening the settings window never pulls
+    ``asr._model_path`` stays the one place that tells a folder from a name;
+    it is imported here so opening the settings window never pulls
     the engine and numpy in.
     """
     import asr
@@ -134,7 +134,7 @@ def removal_target(old, models_dir) -> str | None:
     resolved ``models_dir``. A value that escapes -- dot-dot traversal, an
     absolute or drive-relative path, a UNC spelling, a link pointing out --
     returns None, and so does ``models_dir`` itself. Anything doubtful fails
-    closed; the classifier above is not trusted on its own (card-266).
+    closed; the classifier above is not trusted on its own.
     """
     name = _text(old)
     if not name:

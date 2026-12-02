@@ -1,4 +1,4 @@
-"""The system recordings folder field on the Recording tab (card-285).
+"""The system recordings folder field on the Recording tab.
 
 The field shows the effective folder, so an empty key reads as
 ``system_recording.default_folder()`` and a set key as the configured path.

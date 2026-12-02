@@ -393,7 +393,7 @@ def test_plain_actions_are_still_not_submenus(menu):
     assert pick(root, "tray.settings").submenu is None
 
 
-# -- card-354 F89: a failed tray model switch keeps dictation alive -----------
+# -- a failed tray model switch keeps dictation alive ----------------------
 
 
 def test_failed_model_switch_returns_to_idle_not_error(monkeypatch):

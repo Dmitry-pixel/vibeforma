@@ -1,4 +1,4 @@
-"""Installer wizard (card-456): one dropdown per engine, microphone, defaults.
+"""Installer wizard: one dropdown per engine, microphone, defaults.
 
 The wizard selects large-v3-turbo and v4_rnnt on any machine (CUDA or not),
 offers "do not download" in each list, and writes beside the groups where
@@ -118,7 +118,7 @@ def test_models_from_args_none_without_flags():
 
 
 def test_models_from_args_model_stays_active_whisper():
-    """card-430's contract: --model alone is exactly that one model."""
+    """Contract: --model alone is exactly that one model."""
     class Args:
         model = "small"
         models = ""
@@ -150,7 +150,7 @@ def test_models_from_args_one_model_per_engine_keeps_the_active_pair():
 
 
 def test_models_from_args_two_models_of_one_engine_are_refused(monkeypatch):
-    """card-456: --models takes at most one model per engine, by name."""
+    """--models takes at most one model per engine, by name."""
     monkeypatch.setattr(install_env, "installer_language", lambda *a, **k: "en")
 
     class Args:
@@ -458,7 +458,7 @@ def test_tk_dialog_cancel_closes_without_a_choice(monkeypatch):
     assert setup is None
 
 
-# -- GigaAM only (card-436) -----------------------------------------------------
+# -- GigaAM only ----------------------------------------------------------------
 
 def test_gigaam_only_plan_prints_the_chosen_set_and_its_total():
     """The dry-run plan line is exactly the selected set and its sum."""

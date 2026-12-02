@@ -5,7 +5,7 @@ model is added or renamed in exactly one place. The wording lives in the
 locale JSON files (``models.desc.<name>``).
 
 ``LANGUAGE_MODELS`` is the one list of every language model both engines
-offer (card-432): the installer builds its checkbox groups from it, the
+offer: the installer builds its checkbox groups from it, the
 settings surface reads the same sizes. The GigaAM file rules (URLs, hashes)
 live in ``model_files``, not here: reading this catalog never pulls a package
 that needs torch, and ``config`` imports this module.
@@ -65,7 +65,7 @@ class LanguageModel:
     bytes: int | None = None  # exact size when the download knows it
 
 
-# The seven language models of both engines (card-432). Whisper sizes are the
+# The seven language models of both engines. Whisper sizes are the
 # MODEL_GB table; GigaAM v4 checkpoints are ~464 MB per the upstream README
 # and Multilingual-v2 is 1.57 GB with the exact .ckpt byte count on record.
 LANGUAGE_MODELS: tuple[LanguageModel, ...] = tuple(
@@ -99,7 +99,7 @@ def default_whisper() -> str:
     """The pre-ticked Whisper model: the product default on any machine.
 
     ``DEFAULT_MODEL_CPU`` stays the lighter recommendation in a CPU hint,
-    but the wizard never preselects it (card-432): large-v3-turbo runs on
+    but the wizard never preselects it: large-v3-turbo runs on
     CPU int8 too, and the person unticks it, not the installer swapping it.
     """
     return DEFAULT_MODEL

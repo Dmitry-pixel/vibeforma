@@ -237,6 +237,6 @@
     "file": "../../test_ru.wav",
     "language": "ru",
     "text": "Привет! Это тестовая фраза для проверки локального распознавания русской речи. Номер 12. И вопрос: работает ли диктовка.",
-    "source": "text reconstructed from the card-111/114/116 selftest outputs; not re-confirmed by the human in card-236"
+    "source": "text reconstructed from earlier selftest outputs; not re-confirmed by the human"
   }
 }

@@ -171,7 +171,7 @@ def test_a_broken_state_reader_never_costs_the_stall_line():
 
 
 def test_dump_stacks_reaches_the_journal_file(tmp_path):
-    logger = logging.getLogger("card-320-stacks")
+    logger = logging.getLogger("take-timeline-stacks")
     logger.handlers.clear()
     logger.propagate = False
     logger.setLevel(logging.INFO)

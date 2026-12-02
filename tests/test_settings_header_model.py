@@ -1,4 +1,4 @@
-"""The header's active model name in human words (card-414).
+"""The header's active model name in human words.
 
 The name rule is checked without a window; the header itself on a bare Tk
 root, as test_settings_layout.py does. The verdict on the real window stays

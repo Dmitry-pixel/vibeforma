@@ -1,4 +1,4 @@
-"""Draft retry (card-247): the same take read again wider, with a rollback.
+"""Draft retry: the same take read again wider, with a rollback.
 
 A doubtful draft offers ``Recognize more precisely``: the take's WAV is read
 again by the same configured model at beam 10 and temperature 0, and the

@@ -4,7 +4,7 @@ The installer runs on the system Python (stdlib only), the service imports
 this through ``asr_gigaam`` and ``model_store``; neither side may pull the
 vendored GigaAM package here, because it drags torch and numpy in. So the
 URLs, the hashes and the path rules the package's layout implies live in
-this file, and the two readers share one truth (card-432).
+this file, and the two readers share one truth.
 
 Every function takes the models root explicitly: the installer passes
 ``<target>/models``, the app passes ``config.MODELS_DIR``. This module never
@@ -25,7 +25,7 @@ SHORT_NAMES = {
     "multilingual_v2_rnnt": "multilingual_v2_rnnt",
 }
 # Both dual-head checkpoints need their two tokenizers beside the .ckpt;
-# a folder with the .ckpt alone is a partial download, not a model (card-431).
+# a folder with the .ckpt alone is a partial download, not a model.
 DUAL_CHECKPOINTS = ("v4_rnnt", "multilingual_v2_rnnt")
 
 GIGAAM_DIR_NAME = "gigaam"

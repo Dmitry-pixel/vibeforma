@@ -66,7 +66,7 @@ def _query_text(query: dict[str, list[str]], key: str,
 
 def _legacy_refusal(path: str, cfg: dict[str, Any],
                     ) -> api_engines.EngineRefusal | None:
-    """The named refusal for an address the one API retired (card-458).
+    """The named refusal for an address the one API retired.
 
     ``/whisper/v1`` and ``/gigaam/v1`` (and their roots) are the old channels:
     ``api_retired`` names the one address ``/v1``. ``/whisper/<model>/v1`` and
@@ -103,7 +103,7 @@ def _gigaam_language(value: object) -> str:
 def _check_gigaam_language(language: str, cfg: dict[str, Any]) -> None:
     """Refuse a language the active checkpoint was not trained for.
 
-    The checkpoint is the config's own (card-458): a request has no model to
+    The checkpoint is the config's own: a request has no model to
     name, so the language gate always reads the active GigaAM model.
     """
     name = api_engines.gigaam_model(cfg)
@@ -169,7 +169,7 @@ def publish_location(log: Any = None, *, port: int | None = None,
     protected by its own DACL, and the HTTP token stays in config.json.
     ``port`` is the port the listener actually bound (a busy preferred port
     falls back to a free one), and ``api`` is ``on``, ``off`` or ``error``.
-    With the API on it names the one entry point (card-458): ``base_url``,
+    With the API on it names the one entry point: ``base_url``,
     the active engine and model, and ``engines[]`` as a reference.
     ``pipe`` and ``file_mode: true`` appear only once the channel is actually
     listening; before that the file says ``file_mode: false`` and names no
@@ -205,7 +205,7 @@ def publish_location(log: Any = None, *, port: int | None = None,
     if api is not None:
         payload["api"] = str(api)
     if api == "on":
-        # One entry point (card-458): the active engine and model every
+        # One entry point: the active engine and model every
         # request works with, and the engines that can answer now as a
         # reference. An engine that would only refuse is never promised.
         engine, model = api_engines.active_pair(cfg)
@@ -336,7 +336,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                          pipe_started=getattr(svc, "pipe", None) is not None)
 
     # One lazy registry per listener: it resolves the active engine and model
-    # from the config alone (card-458); the engines themselves live in the
+    # from the config alone; the engines themselves live in the
     # service's slots, one model per engine in memory, shared with dictation.
     registry = api_engines.ApiEngines(cfg, svc, log,
                                       on_built=publish_engines)
@@ -382,7 +382,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
         return str(getattr(svc, "state", "")) == STATE_IDLE
 
     def has_dictation_engine() -> bool:
-        """Whether at least one channel can answer (card-450).
+        """Whether at least one channel can answer.
 
         Readiness is no longer tied to the Whisper holder alone: a GigaAM-only
         install has a loaded engine and must not look like a perpetual load.
@@ -394,14 +394,14 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 or getattr(svc, "asr", None) is not None)
 
     def file_mode_reason() -> str:
-        """Why file mode is off, by name; "" when it is available (card-449)."""
+        """Why file mode is off, by name; "" when it is available."""
         getter = getattr(svc, "file_mode_refusal", None)
         if not callable(getter):
             return ""
         return str(getter() or "")
 
     def channel_ready() -> bool:
-        """Whether at least one channel can answer now (card-450).
+        """Whether at least one channel can answer now.
 
         An engine is loaded (Whisper's holder or a GigaAM dictation slot), and
         on an install that has a Whisper file mode the queue is up too. A
@@ -420,7 +420,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                          else bool(cfg.get("file_word_timestamps", False)))
         engine = str(getattr(job, "engine", "") or "").strip().lower()
         if engine == api_engines.GIGAAM:
-            # GigaAM never fakes word timestamps (card-437): the job reports
+            # GigaAM never fakes word timestamps: the job reports
             # what actually ran, and the warning names why.
             applied_words = False
         active_engine, active_model = api_engines.active_pair(cfg)
@@ -516,10 +516,10 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             """The file-mode endpoints' answer when there is no queue yet.
 
             The queue runs on Whisper or on a GigaAM checkpoint the service
-            already holds (card-437). The service's own accessor names a
-            terminal cause (no file engine at all -> the card-449/450
+            already holds. The service's own accessor names a
+            terminal cause (no file engine at all -> the file-mode
             refusal); no reason recorded means the engine is still loading,
-            which keeps the retry answer (card-450).
+            which keeps the retry answer.
             """
             reason = file_mode_reason()
             if reason:
@@ -628,7 +628,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     return
                 queue = jobs_queue()
                 # Readiness follows the loaded engines, not the Whisper
-                # holder alone (card-450): GigaAM loaded is ready.
+                # holder alone: GigaAM loaded is ready.
                 ready = channel_ready()
                 refusal = file_mode_reason()
                 stats = queue.stats() if queue is not None else {}
@@ -686,7 +686,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 # that engine is installed and active with a live file mode:
                 # a GigaAM-only install describes itself through its own
                 # engine_entry, and an install without Whisper is never
-                # promised Whisper (card-450, card-458).
+                # promised Whisper.
                 if (not refusal
                         and api_engines.active_engine(cfg)
                         == api_engines.WHISPER
@@ -753,7 +753,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             if not self._authorized():
                 self._reject(401, "missing or wrong token")
                 return
-            # The per-engine channels are retired (card-458): the named
+            # The per-engine channels are retired: the named
             # refusal comes before any body is read, decoded or queued.
             legacy = _legacy_refusal(parsed.path, cfg)
             if legacy is not None:
@@ -792,7 +792,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             wanted = api_engines.active_engine(cfg)
             gigaam_lang = _gigaam_language(cfg.get("language"))
             try:
-                # The engine and the model are settings (card-458): a query
+                # The engine and the model are settings: a query
                 # that names either is refused by name, before the body is
                 # read and before the engine slot is reached.
                 if _query_text(query, "engine"):
@@ -883,7 +883,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                     self._json(400, {"ok": False,
                                      "error": "file field is missing"})
                     return
-                # The engine and model are settings (card-458): a request
+                # The engine and model are settings: a request
                 # that names either is refused with the active pair, before
                 # any decode, engine acquire or queue.
                 if _form_text(fields, "engine", ""):
@@ -897,7 +897,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
                 wanted = api_engines.active_engine(cfg)
                 try:
                     # The active engine answers or names its state; there is
-                    # no second engine to fall back to (card-458).
+                    # no second engine to fall back to.
                     registry.check()
                 except api_engines.EngineRefusal as e:
                     self._json(e.status, e.payload())
@@ -1125,7 +1125,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             finally:
                 with contextlib.suppress(OSError):
                     os.remove(body_path)
-            # The engine and model are settings (card-458): a job that names
+            # The engine and model are settings: a job that names
             # either is refused with the active pair, before the queue.
             if str(engine or "").strip():
                 self._json(400, api_engines.engine_not_selectable(cfg).payload())
@@ -1145,7 +1145,7 @@ def start_http_api(cfg: dict[str, Any], svc: Any, log: Any,
             except ValueError as e:
                 self._json(400, {"ok": False, "error": str(e)})
                 return
-            # One job runs on the active engine and its model (card-458); an
+            # One job runs on the active engine and its model; an
             # unavailable one names its state instead of swapping in Whisper.
             wanted, model = api_engines.active_pair(cfg)
             try:

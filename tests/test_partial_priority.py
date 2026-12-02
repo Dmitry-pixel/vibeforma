@@ -3,7 +3,7 @@
 The preview feeds the HUD while the person is still speaking; the final is
 what they wait for after they stop. Both engines hold one model lock, so a
 waiting preview used to turn a busy model into an extra queue slot before
-the final (card-429). Now a preview yields instead of waiting.
+the final. Now a preview yields instead of waiting.
 """
 import threading
 

@@ -1,4 +1,4 @@
-# GigaAM engine dependencies (card-398). Installed as a separate step after
+# GigaAM engine dependencies. Installed as a separate step after
 # the base dependencies; app/gigaam/ itself is vendored, never pip-installed.
 # The verified CPU pair, WER 0 and RTF 0.074: torch 2.15.0+cpu and
 # torchaudio 2.11.1+cpu come from download.pytorch.org/whl/cpu, never from

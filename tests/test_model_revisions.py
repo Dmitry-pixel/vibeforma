@@ -1,4 +1,4 @@
-"""The release-time model revision check (card-307).
+"""The release-time model revision check.
 
 The mapping parity keeps ``asr._repo_id`` and the release tool on one
 reference (model_catalog); the compare/report logic is tested offline with

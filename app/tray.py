@@ -160,7 +160,7 @@ class Tray:
             self.service.tr("tray.no_devices"), None, enabled=False)]
 
     def _models_submenu(self):
-        # Both engines' active models are named here (card-457): Whisper by
+        # Both engines' active models are named here: Whisper by
         # its catalog name, GigaAM by the checkpoint the config pins, each
         # marked with a bullet on the one that dictation would load.
         items = []
@@ -178,7 +178,7 @@ class Tray:
         return items
 
     def _engines_submenu(self):
-        # Dictation engine (card-385): an unavailable one is shown disabled
+        # Dictation engine: an unavailable one is shown disabled
         # with the reason in its label, so the person sees what to install.
         items = []
         for engine_id, label, enabled in self.service.engine_choices():

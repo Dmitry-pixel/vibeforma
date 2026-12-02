@@ -1,4 +1,4 @@
-"""By-app profiles (card-251): targets, merge and selection by target window.
+"""By-app profiles: targets, merge and selection by target window.
 
 A profile binds a dictionary and snippets to a process name and/or a window
 fragment. The profile is chosen by the address captured when the recording

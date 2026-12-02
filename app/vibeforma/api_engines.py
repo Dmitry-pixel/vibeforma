@@ -1,7 +1,7 @@
 """The active dictation engine and model the local HTTP API serves.
 
 One listener answers one set of addresses; a request never selects an engine
-or a model (card-458). The engine is the config's own ``engine`` (empty means
+or a model. The engine is the config's own ``engine`` (empty means
 Whisper) and the model is that engine's configured checkpoint: ``model`` for
 Whisper, ``gigaam_model`` for GigaAM. The API never downloads weights, because
 a request must not turn into a 464 MB transfer.
@@ -51,7 +51,7 @@ def models_root() -> str:
 def gigaam_model(cfg: dict[str, Any]) -> str:
     """The GigaAM checkpoint the config keeps active; "" when none is chosen.
 
-    An empty value is an engine that cannot answer (card-457): the API never
+    An empty value is an engine that cannot answer: the API never
     substitutes the package's own default checkpoint for the person's choice.
     """
     return str(cfg.get("gigaam_model") or "").strip()
@@ -72,7 +72,7 @@ def active_engine(cfg: dict[str, Any]) -> str:
     """The dictation engine a request runs on: ``cfg.engine``, empty is Whisper.
 
     The active value is the config's own choice, never the registry's language
-    fallback and never the request's (card-458).
+    fallback and never the request's.
     """
     return str(cfg.get("engine") or WHISPER).strip().lower()
 
@@ -85,7 +85,7 @@ def active_model(engine_id: str, cfg: dict[str, Any]) -> str:
 
 
 def active_pair(cfg: dict[str, Any]) -> tuple[str, str]:
-    """The engine and model every request works with (card-458)."""
+    """The engine and model every request works with."""
     engine = active_engine(cfg)
     return engine, active_model(engine, cfg)
 
@@ -117,7 +117,7 @@ def gigaam_available(cfg: dict[str, Any]) -> bool:
 
 
 def whisper_installed(cfg: dict[str, Any]) -> bool:
-    """Whether this install has a Whisper engine at all (card-450).
+    """Whether this install has a Whisper engine at all.
 
     The config's active model is the single source of truth: an empty value
     is a GigaAM-only install, not a Whisper whose weights merely went
@@ -131,9 +131,8 @@ def available(cfg: dict[str, Any]) -> list[str]:
     """The engines that can answer now, as a reference, never a choice.
 
     Whisper appears only on an install that has one; a GigaAM-only config
-    lists GigaAM alone (card-450). The order is the registry's own, and the
-    request's language has no say: the active engine is ``cfg.engine``
-    (card-458).
+    lists GigaAM alone. The order is the registry's own, and the
+    request's language has no say: the active engine is ``cfg.engine``.
     """
     out: list[str] = []
     if whisper_installed(cfg):
@@ -146,7 +145,7 @@ def available(cfg: dict[str, Any]) -> list[str]:
 def _model_installed(engine_id: str, model_id: str) -> bool:
     """Whether the product's own folder holds this model's weights.
 
-    The shared HF cache is not the product's copy (Spec's call in card-435):
+    The shared HF cache is not the product's copy:
     only ``on_disk`` answers yes. Nothing here downloads.
     """
     if engine_id == GIGAAM:
@@ -197,7 +196,7 @@ def _model_formats(engine_id: str) -> list[str]:
 
 
 def _active_entry(engine_id: str, model_id: str) -> dict[str, Any]:
-    """The record of an active model the catalog does not list (card-435).
+    """The record of an active model the catalog does not list.
 
     A hand-configured folder, repo id or ``whisper-1`` is installed by the
     service's own use of it; without a record it would fall out of its
@@ -226,7 +225,7 @@ def _active_entry(engine_id: str, model_id: str) -> dict[str, Any]:
 def model_entries(cfg: dict[str, Any], engine_id: str) -> list[dict[str, Any]]:
     """Per-model facts for one engine, in catalog order.
 
-    ``/capabilities`` and location.json publish these (card-435): every
+    ``/capabilities`` and location.json publish these: every
     model of the engine with its id, label, on-disk state, size, languages
     and formats. An active model outside the catalog joins the list last so
     ``default_model`` is always one of them.
@@ -256,9 +255,9 @@ def model_entries(cfg: dict[str, Any], engine_id: str) -> list[dict[str, Any]]:
 def engine_entry(cfg: dict[str, Any], engine_id: str) -> dict[str, Any]:
     """The facts a harness reads about one engine, a reference not a choice.
 
-    ``models`` lists every model of the engine as a state (card-435);
+    ``models`` lists every model of the engine as a state;
     ``default_model`` names the active one. There is no per-engine entry
-    point (card-458): ``base_url`` lives once at the top of ``/capabilities``
+    point: ``base_url`` lives once at the top of ``/capabilities``
     and location.json. The top-level ``model`` and ``languages`` describe the
     engine's active model.
     """
@@ -295,14 +294,14 @@ def engine_entry(cfg: dict[str, Any], engine_id: str) -> dict[str, Any]:
         "prompt": not gigaam,
         "temperature": not gigaam,
         "clip_timestamps": not gigaam,
-        # Both engines take /jobs now (card-437): the queue names the engine
+        # Both engines take /jobs now: the queue names the engine
         # per job; the channel options above stay Whisper's own.
         "jobs": True,
     }
 
 
 def api_base_url(port: int) -> str:
-    """The one loopback entry point every client calls (card-458)."""
+    """The one loopback entry point every client calls."""
     return f"http://127.0.0.1:{int(port)}/v1"
 
 
@@ -329,7 +328,7 @@ def engine_not_selectable(cfg: dict[str, Any]) -> EngineRefusal:
 
 
 def api_retired(cfg: dict[str, Any]) -> EngineRefusal:
-    """An old per-engine channel: the one address is ``/v1`` (card-458)."""
+    """An old per-engine channel: the one address is ``/v1``."""
     engine, model = active_pair(cfg)
     return EngineRefusal(
         410, "api_retired",
@@ -395,7 +394,7 @@ def _probe_refusal(reason: str) -> EngineRefusal:
 def whisper_not_installed_refusal() -> EngineRefusal:
     """The one named answer for Whisper on an install without one.
 
-    ``ApiEngines.check`` and the file-mode endpoints share it (card-450): the
+    ``ApiEngines.check`` and the file-mode endpoints share it: the
     reason is ``whisper_not_installed``, matching the service's own file-mode
     refusal, and it comes before any loader call.
     """
@@ -430,7 +429,7 @@ class ApiEngines:
         This is the cheap check every request runs before it reads a body,
         decodes audio or claims the idle slot: it reads package and checkpoint
         presence but does not load GigaAM. The engine is ``cfg.engine`` and the
-        model is its configured checkpoint (card-458); a request has no say.
+        model is its configured checkpoint; a request has no say.
         """
         wanted = active_engine(self.cfg)
         if wanted == WHISPER:

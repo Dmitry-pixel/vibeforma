@@ -6,7 +6,7 @@ and compares it against tools/model-revisions.json - the baseline recorded
 at the previous release check. A changed revision means the release notes
 should tell users a newer model exists: a fresh install downloads it anyway,
 existing users get the in-app update offer once the app carries the update
-check (card-273's feature).
+check.
 
 Usage:
   python tools/check_model_revisions.py            compare and report

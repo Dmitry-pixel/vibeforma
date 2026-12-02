@@ -43,7 +43,7 @@ from .util import beep, cue
 
 CONTINUOUS_QUEUE_CHUNKS = 8   # chunks waiting for the background final pass
 CONTEXT_TAIL_CHARS = 160      # one context source in hotwords, cut at a word
-# The exit code a file mode that will never come answers with (card-449). It
+# The exit code a file mode that will never come answers with. It
 # is the documented "the service is unavailable" code of both channels; the
 # reason field is what names the cause, never the number.
 FILE_MODE_UNAVAILABLE_CODE = 1
@@ -358,11 +358,11 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.cancel_watcher = None
         self.hud_launcher: Any = None
         self.asr = None
-        # Dictation engine (card-385): Whisper by default, set when an
+        # Dictation engine: Whisper by default, set when an
         # optional engine took the duty; None means the service serves with
         # self.asr (see dictation_engine).
         self.dictation_asr = None
-        # Engines the HTTP API, dictation and settings share (card-435): at
+        # Engines the HTTP API, dictation and settings share: at
         # most one loaded model per engine in memory, so a channel request
         # never loads a second copy and never hides which model is loaded.
         # The lock guards a switch; the API's registry only asks to acquire.
@@ -373,12 +373,12 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.recorder = None
         self.http_server = None
         self.file_jobs = None
-        # The named reason file mode is off (card-449): "" when it is not.
+        # The named reason file mode is off: "" when it is not.
         # One accessor (file_mode_refusal) tells the tray, the CLI channel and
         # the HTTP API the same cause, so a GigaAM-only install never hears
         # "the model is loading" for a model it does not have.
         self._file_mode_refusal = ""
-        # The file adapters of GigaAM (card-437): one per checkpoint over the
+        # The file adapters of GigaAM: one per checkpoint over the
         # slot's engine, so the queue never becomes a second holder of a
         # model the slot already replaced.
         self._file_gigaam: dict[str, Any] = {}
@@ -403,7 +403,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self._test_mode = False
         self._panel_mode = False
         self._draft_busy = False
-        # The draft's wider pass (card-247): one retry at a time, and the
+        # The draft's wider pass: one retry at a time, and the
         # text held before it so the person can roll back. The WAV of the
         # draft's take lives in ``_draft_wav`` beside the text it produced.
         self._retry_busy = False
@@ -419,14 +419,14 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.pending_update = None
         self.update_check_state = "idle"
         self.update_check_tag = ""
-        # Model revisions (card-273): an offer waits for consent; an update
+        # Model revisions: an offer waits for consent; an update
         # holds the service and returns it to idle on success and failure.
         self.model_update_state = MODEL_UPDATE_IDLE
         self.pending_model_update: dict[str, str] = {}
         self._model_check_busy = False
         self._model_update_busy = False
         self._model_update_request: dict[str, str] | None = None
-        # A voice action (card-250) may ask for another model; the switch
+        # A voice action may ask for another model; the switch
         # waits for the idle state set_model needs.
         self._pending_model = ""
         self.panel_request = threading.Event()
@@ -439,7 +439,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.stats = stats.Stats(stats.stats_path(DATA_DIR))
         self._record_started = 0.0
         self._record_seconds = 0.0
-        # The take timeline (card-320): the stop's own stamps and the stall
+        # The take timeline: the stop's own stamps and the stall
         # watch belong to the take in flight; the worker takes them once and
         # clears them, so a later take never reads an older stop.
         self._take_stop_ts: float | None = None
@@ -452,7 +452,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         # of this take, in memory only. Off by default, so nothing is read.
         self._last_phrase = ""
         self._context_hotwords = ""
-        # By-app profiles (card-251): the take's target address fixes the
+        # By-app profiles: the take's target address fixes the
         # profile once; the later foreground window never re-picks it.
         self._app_profile_ready = False
         self._app_profile_hwnd: Any = None
@@ -715,7 +715,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.live["record_limit_s"] = take_limit_s(self.cfg)
         self._set_state(STATE_RECORDING)
         # The cue follows the open stream: played before it, the tone is cut
-        # to a click whenever the device opens mid-sound (card-352).
+        # to a click whenever the device opens mid-sound.
         if self.cfg.get("beep_on"):
             cue("start")
         if self._take_is_system():
@@ -830,8 +830,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
     def _app_profile(self) -> dict[str, Any] | None:
         """The by-app profile of the window this take was aimed at.
 
-        The address is ``_target_hwnd``, captured when the recording started
-        (card-251): the profile follows the window the person spoke into,
+        The address is ``_target_hwnd``, captured when the recording started:
+        the profile follows the window the person spoke into,
         never the window that happens to be active when the text is ready.
         No address (the panel), no profiles or an unreadable window all mean
         the global rules only. Resolved once per address; a new take clears
@@ -865,17 +865,17 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
     def _context_engine(self, engine: Any = None) -> Iterator[None]:
         """One recognition call with this take's context in the hotwords.
 
-        ``asr.py`` is untouched (card-248): its ``_hotwords`` reads the
+        ``asr.py`` is untouched: its ``_hotwords`` reads the
         config dict it was given, so the engine gets a shallow copy carrying
         the merged string for the call and the user's dict is put back after.
         The copy also carries the take's dictionary — the profile's entries
-        over the global ones (card-251) — so the recognition prompt is one
+        over the global ones — so the recognition prompt is one
         deduplicated set of the user hotwords, the profile terms and the
         context. ``config.json`` never sees either: the shared config object
         is not modified.
         """
         extra = getattr(self, "_context_hotwords", "")
-        # The take's own engine, not a permanent Whisper (card-435): a caller
+        # The take's own engine, not a permanent Whisper: a caller
         # that names none means the engine dictation answers on now.
         engine = engine if engine is not None else self.dictation_engine()
         base = getattr(engine, "cfg", None) if engine is not None else None
@@ -899,7 +899,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
 
     def _make_recorder(self) -> Any:
         import audio as audio_mod
-        # History with sound (card-256) keeps the whole take: the chunk cuts
+        # History with sound keeps the whole take: the chunk cuts
         # then leave a copy behind, and the WAV is not only the tail.
         keep_take = bool(self.cfg.get("history", False)
                          and self.cfg.get("history_audio", False))
@@ -930,7 +930,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         queue is full, so the recorder keeps the audio and retries later.
         """
         take: _TakeChunks | None = getattr(self, "_take_chunks", None)
-        # Readiness comes from the engine this take answers on (card-435), not
+        # Readiness comes from the engine this take answers on, not
         # from a Whisper holder the slot may have already replaced.
         if (self.dictation_engine() is None or self.state != STATE_RECORDING
                 or take is None):
@@ -958,7 +958,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             if chunk is None:
                 return
             # Before a piece: the slot answers with the config's model, not
-            # with whatever an API request left in it (card-435).
+            # with whatever an API request left in it.
             engine = self.ensure_dictation_engine()
             if engine is None:
                 continue
@@ -1055,7 +1055,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         # __init__: a missing field means the plain Whisper engine.
         return getattr(self, "dictation_asr", None) or getattr(self, "asr", None)
 
-    # -- engine slots (card-435) ---------------------------------------------
+    # -- engine slots --------------------------------------------------------
     def slot_model(self, engine_id: str) -> str:
         """The model one engine's slot holds now; "" when it holds nothing."""
         models = getattr(self, "_engine_slot_model", None)
@@ -1067,7 +1067,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
 
         The same id returns the same object; another one releases the
         previous engine before the new loads. The engine is built from a
-        copy of the config (card-435): ``reload_model`` writes its own cfg,
+        copy of the config: ``reload_model`` writes its own cfg,
         a request's model choice never rewrites the person's setting.
         """
         wanted = str(engine_id or "").strip().lower()
@@ -1101,7 +1101,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             # the next piece goes through ensure_dictation_engine again.
             self.dictation_asr = None
         if engine is getattr(self, "asr", None):
-            # The same rule for the service's Whisper (card-435): the slot's
+            # The same rule for the service's Whisper: the slot's
             # model leaves every holder, so one model per engine stays true
             # while the queue is the only other name for it (an in-flight job
             # keeps its own reference and finishes on that engine).
@@ -1111,7 +1111,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             with contextlib.suppress(Exception):
                 unload()
         # A file adapter of this engine would otherwise keep the released
-        # weights alive (card-437): the adapter cache goes with its engine.
+        # weights alive: the adapter cache goes with its engine.
         holders = getattr(self, "_file_gigaam", None)
         if isinstance(holders, dict):
             for model in [name for name, held in holders.items()
@@ -1150,7 +1150,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         return engine
 
     def ensure_dictation_engine(self) -> Any:
-        """The engine dictation takes the next piece on (card-435).
+        """The engine dictation takes the next piece on.
 
         An API request may have moved the slot to another model while the
         service was idle. Before a piece dictation loads the config's own
@@ -1433,7 +1433,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             tail_took = 0.0
             tail_end = time.monotonic()
             timings: dict[str, float] = {}
-            # The take's own tail keeps the config's model too (card-435).
+            # The take's own tail keeps the config's model too.
             engine = self.ensure_dictation_engine()
             if buf is not None:
                 tail_started = time.monotonic()
@@ -1460,8 +1460,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             self.live["language_hint"] = (
                 dict(hint) if isinstance(hint, dict) else None)
             uncertain = transcript.uncertain_words(rows)
-            # A doubtful take is what the wider pass is offered for
-            # (card-247): the final pass fell back to a temperature above
+            # A doubtful take is what the wider pass is offered for:
+            # the final pass fell back to a temperature above
             # zero, or the engine's own readings mark the phrase unsure. The
             # offer belongs to the take, not to the reason the draft is shown.
             doubtful = transcript.needs_review(rows) or bool(uncertain)
@@ -1471,7 +1471,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             ready = time.monotonic()
             dt = time.time() - t0
             self.log.info("Latency to ready text: %.2f s", dt)
-            # Where the take's seconds went (card-320): one line, numbers and
+            # Where the take's seconds went: one line, numbers and
             # names only - never the phrase, its hotwords or a window title.
             # A take that reached no final pass (no tail, no chunk) has none.
             watch = getattr(self, "_take_stall", None)
@@ -1554,7 +1554,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             if doubtful and tail_only:
                 self.log.info("Draft retry: continuous take without its full "
                               "buffer — the wider pass is not offered")
-            # Run snippets (card-181) here, after the text rules and before
+            # Run snippets here, after the text rules and before
             # the draft and insertion paths, so both receive their result.
             text, snippet_hits = snippets.apply(
                 text,
@@ -1562,7 +1562,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                                profile.get("snippets") if profile else None))
             if snippet_hits:
                 self.log.info("Snippets: %d replacement(s)", snippet_hits)
-            # Voice actions (card-250): the whole phrase runs a command, picks
+            # Voice actions: the whole phrase runs a command, picks
             # another model or calls an external agent. Matching comes after
             # the dictionary and the snippets, so a snippet may be the trigger.
             action = self._match_action(text)
@@ -1571,7 +1571,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 self.live["partial"] = ""
                 self.live["level"] = 0.0
                 return
-            # Opt-in text cleanup (card-254): spoken numbers and dates become
+            # Opt-in text cleanup: spoken numbers and dates become
             # digits, filler words go, sentences start with a capital. It
             # runs after the dictionary, the text rules and the snippets —
             # their output is what the person sees — and after the action
@@ -1593,8 +1593,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             # A phrase that reaches the field — pasted or drafted — is the
             # context of the next take (F11): the same names, the same style.
             self._last_phrase = text
-            # A doubtful draft keeps the take's sound for its wider pass
-            # (card-247), even with the history sound option off; a
+            # A doubtful draft keeps the take's sound for its wider pass,
+            # even with the history sound option off; a
             # confident phrase never shows the retry, so it pays nothing.
             draft_wav = self._panel_wav(buf, wav, doubtful and not tail_only)
             if self._panel_mode:
@@ -1844,7 +1844,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         inside the draft. The text is the reviewed one either way.
 
         ``offer`` says this take is doubtful, so the HUD may offer the wider
-        pass (card-247) while the take's WAV is held; a draft shown for any
+        pass while the take's WAV is held; a draft shown for any
         other reason keeps the offer off. Every new draft starts with no
         rollback: the wider pass never reaches across takes.
         """
@@ -1913,7 +1913,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         self.set_last(self.tr("notify.draft_cancelled"))
         self.log.info("Panel draft cancelled")
 
-    # -- draft retry (card-247) ---------------------------------------------
+    # -- draft retry ---------------------------------------------------------
     def retranscribe_draft(self) -> str:
         """Re-recognize the panel draft's take with a wider search.
 
@@ -2233,7 +2233,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         return text
 
     def _retranscribe_on_dictation(self, samples: Any) -> str:
-        """Re-read the newest take on the active dictation engine (card-453).
+        """Re-read the newest take on the active dictation engine.
 
         A GigaAM-only install has no temporary Whisper to build and no
         prompt or model id to pass: the loaded checkpoint reads the take in
@@ -2437,13 +2437,13 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         return False
 
     def file_engine(self, engine_id: str = "", model_id: str = "") -> Any:
-        """The engine one file job runs on, taken from the slot (card-437).
+        """The engine one file job runs on, taken from the slot.
 
         One job names one engine and model; the queue asks for it as the job
         starts, so a switch never leaves the file mode on a foreign
         checkpoint and one job never changes engines mid-stream.
 
-        Whisper keeps the card-435 rule: the slot's model. GigaAM goes
+        Whisper keeps the slot rule: the slot's model. GigaAM goes
         through the same slot (never a second holder) and comes back wrapped
         in ``gigaam_files.GigaAMFiles``, which speaks the queue's file
         contract. A GigaAM checkpoint that is not on disk is a named refusal
@@ -2482,13 +2482,13 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         return adapter
 
     def _has_file_engine(self) -> bool:
-        """Whether some engine can take a file here (card-437).
+        """Whether some engine can take a file here.
 
         Whisper decodes files directly; a GigaAM checkpoint this service
         already runs (dictation holder or slot) does too through the
         adapter. Neither loaded means no file mode yet: the queue is not
         built for it, and a load on the way answers "still loading" instead
-        of a refusal (card-449 keeps its meaning for a Whisper-less install
+        of a refusal (which keeps its meaning for a Whisper-less install
         that has no GigaAM either).
         """
         if getattr(self, "asr", None) is not None:
@@ -2502,14 +2502,14 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
     def start_file_mode(self) -> None:
         """Create the job queue once the model is ready; the pipe is older.
 
-        The queue gets a factory, never an engine (card-435, card-437): each
+        The queue gets a factory, never an engine: each
         job takes the slot's engine for the model it names, so the file mode
         is never a second holder of a model the slot has already replaced.
 
         File mode needs an engine that can decode a file: Whisper, or a
-        GigaAM checkpoint already on disk (card-437). An install with
+        GigaAM checkpoint already on disk. An install with
         neither refuses by name instead of building a queue that could only
-        fail (card-449); the caller records the reason.
+        fail; the caller records the reason.
         """
         if self.file_jobs is not None:
             return
@@ -2525,7 +2525,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         """The startup's one call: the queue, or the refusal it named.
 
         Either answer leaves the service idle: a missing file mode is a
-        missing feature, not a failed load (card-449).
+        missing feature, not a failed load.
         """
         from file_jobs import FileModeUnavailable
         try:
@@ -2537,8 +2537,8 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
     def file_mode_refusal(self) -> str:
         """Why file mode is off, by name; "" when the mode is available.
 
-        The single state every consumer reads (card-449): the tray dialogs and
-        the CLI channel spell it out here, the HTTP API serves it (card-450),
+        The single state every consumer reads: the tray dialogs and
+        the CLI channel spell it out here, the HTTP API serves it,
         and the queue itself clears it. An unfinished startup answers "" too:
         there the mode is still coming, and only a Whisper-less install refuses.
         """
@@ -2556,7 +2556,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         """The CLI channel's answer fields for a file mode that cannot work.
 
         A refusal names its reason and carries no ``loading``: the mode is not
-        on its way (card-449). Until a refusal is recorded the channels keep
+        on its way. Until a refusal is recorded the channels keep
         saying the first model is still loading.
         """
         reason = self.file_mode_refusal()
@@ -2566,7 +2566,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         return {"code": 1, "loading": True, "error": "the model is loading"}
 
     def _file_engine_label(self, job: Any) -> str:
-        """The window's engine name for one file job (card-437)."""
+        """The window's engine name for one file job."""
         engine = str(getattr(job, "engine", "") or "").strip().lower()
         if engine == engine_catalog.GIGAAM:
             return self.tr("file_mode.engine_gigaam")
@@ -2575,7 +2575,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         return ""
 
     def _file_error_text(self, job: Any) -> str:
-        """What a person reads about a failed file job (card-437).
+        """What a person reads about a failed file job.
 
         A named refusal is spelled out from the locale by its reason code;
         any other failure keeps the engine's own words.
@@ -2595,7 +2595,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
         """The honest line for options the job's engine does not have.
 
         Word timestamps belong to Whisper; a GigaAM job says so instead of
-        pretending, and the subtitles still come out by cues (card-437).
+        pretending, and the subtitles still come out by cues.
         """
         warnings = list(getattr(job, "warnings", []) or [])
         if "word_timestamps_unavailable" in warnings:
@@ -2785,7 +2785,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             return
         if self.file_jobs is None:
             # The named cause, not "the model is loading", when this install
-            # has no Whisper to take a file (card-449).
+            # has no Whisper to take a file.
             message = self._file_mode_refusal_text()
             self.set_last(message)
             if self.tray:
@@ -2829,7 +2829,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             return
         if self.file_jobs is None:
             # The named cause, not "the model is loading", when this install
-            # has no Whisper to take a file (card-449).
+            # has no Whisper to take a file.
             message = self._file_mode_refusal_text()
             self.set_last(message)
             if self.tray:
@@ -3047,7 +3047,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
 
     # -- startup -----------------------------------------------------------
     def _takes_no_whisper(self) -> bool:
-        """Whether this install has no Whisper to load (card-449).
+        """Whether this install has no Whisper to load.
 
         An empty model with engine=gigaam is the legal state the config form
         saves, not a hole to fill with the shipped default: naming no Whisper
@@ -3118,9 +3118,9 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 import numpy as np
                 self.asr.transcribe(np.zeros((16000,), dtype=np.float32))
                 self.log.info("Warm-up done — service ready")
-                # The optional dictation engine (card-385): files and the
+                # The optional dictation engine: files and the
                 # model manager keep the Whisper one whatever dictation runs
-                # on, while the HTTP API chooses per request (card-428); a
+                # on, while the HTTP API chooses per request; a
                 # failed GigaAM load falls back here and says why, it never
                 # costs the ready state.
                 self.dictation_asr = self.asr
@@ -3141,7 +3141,7 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                     if wanted != engine_catalog.WHISPER:
                         self.log.info("Loading the %s dictation engine",
                                       wanted)
-                        # Through the slot (card-435): dictation, the API and
+                        # Through the slot: dictation, the API and
                         # the settings read one loaded model per engine.
                         self.dictation_asr = self.acquire(
                             engine_catalog.GIGAAM,

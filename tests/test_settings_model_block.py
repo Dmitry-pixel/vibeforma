@@ -1,4 +1,4 @@
-"""The model block, the acceleration line and the input device (card-407).
+"""The model block, the acceleration line and the input device.
 
 Pure helpers are checked without a window; the tab tests build one live tab
 on a bare Tk root, as test_settings_layout.py does. The verdict on the real
@@ -130,7 +130,7 @@ def test_a_gigaam_checkpoint_reads_its_weights(tmp_path, monkeypatch):
     folder = tmp_path / "gigaam"
     folder.mkdir()
     folder.joinpath("v4_rnnt.ckpt").write_bytes(b"weights")
-    # A dual-head checkpoint is partial without its two tokenizers (card-431).
+    # A dual-head checkpoint is partial without its two tokenizers.
     assert asr_gigaam.weights_ready("v4_rnnt") is False
     folder.joinpath("v4_rnnt_raw_tokenizer.model").write_bytes(b"tok")
     folder.joinpath("v4_rnnt_e2e_tokenizer.model").write_bytes(b"tok")
@@ -142,7 +142,7 @@ def test_a_gigaam_checkpoint_reads_its_weights(tmp_path, monkeypatch):
 def test_the_gigaam_picker_offers_the_third_checkpoint(model_tab):
     _i18n, settings_window, _catalog = _lazy_modules()
     host = model_tab
-    # Card-433/457: the picker reads the catalog, so Multilingual-v2 appears
+    # The picker reads the catalog, so Multilingual-v2 appears
     # beside the two v4 checkpoints without a new list anywhere.
     menu = host.language_pickers["gigaam"]["menu"]
     end = menu.index("end")
@@ -376,7 +376,7 @@ def test_the_gigaam_engine_shows_its_own_weights_row(model_tab):
     assert host.gigaam_box.winfo_manager() == ""
 
 
-# -- the revision proposal while it downloads (card-422) ---------------------
+    # -- the revision proposal while it downloads --------------------------
 def _offer(host, model, state):
     host.svc.pending_model_update = {model: {}} if model else {}
     host.svc.model_update_state = state
@@ -517,14 +517,14 @@ def test_the_new_keys_are_in_both_locales():
     for token in placeholders:
         assert token in ru["model.switch_failed"]
         assert token in en["model.switch_failed"]
-    # A download cause reuses the wording card-408 already ships.
+    # A download cause reuses the existing download-failed wording.
     assert "model.switch_download_failed" not in ru
     assert "model.switch_download_failed" not in en
     assert "notify.model_download_failed" in ru
     assert "notify.model_download_failed" in en
 
 
-# -- a GigaAM-only install (card-451) ---------------------------------------
+# -- a GigaAM-only install --------------------------------------------------
 def test_gigaam_only_tab_marks_no_whisper_model_active(tk_root):
     _i18n, _settings_window, _catalog = _lazy_modules()
     import model_catalog

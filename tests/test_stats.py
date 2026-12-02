@@ -1,4 +1,4 @@
-"""Statistics: daily counters, atomic storage and the service hook (card-182)."""
+"""Statistics: daily counters, atomic storage and the service hook."""
 import inspect
 import json
 import os

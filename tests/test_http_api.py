@@ -61,10 +61,10 @@ class FakeService:
         self.states = []
         self.file_jobs = None
         self.dictation_asr = None
-        # The named file-mode refusal of card-449/450: "" when the queue is
+        # The named file-mode refusal: "" when the queue is
         # live, otherwise the reason a GigaAM-only install gives.
         self._file_mode_refusal = ""
-        # The engine slots of card-435: the API acquires here the way the
+        # The engine slots: the API acquires here the way the
         # real service does, so tests see the model each request named.
         self.engine_slot = {}
         self._engine_slot_model = {}
@@ -150,7 +150,7 @@ def server(tmp_path, monkeypatch, service):
 @pytest.fixture
 def gigaam_tools(monkeypatch, service):
     """Make GigaAM look present on disk; built engines are counted by the
-    fake service's slots (card-435), one entry per loaded model."""
+    fake service's slots, one entry per loaded model."""
     import vibeforma.api_engines as api_engines
     monkeypatch.setattr(api_engines, "probe", lambda _engine: (True, ""))
     monkeypatch.setattr(api_engines, "weights_ready", lambda _model: True)
@@ -213,16 +213,16 @@ def _start_channel_server(tmp_path, monkeypatch, service, gigaam_model,
         "gigaam_model": gigaam_model,
     }
     # Tests read the config back after requests to prove a connection never
-    # moves the settings (card-435, card-458).
+    # moves the settings.
     service.cfg = cfg
     return main.start_http_api(cfg, service, FakeLog())
 
 
 @pytest.fixture
 def gigaam_only_server(tmp_path, monkeypatch):
-    """A Russian GigaAM-only install (card-450): config engine=gigaam with an
+    """A Russian GigaAM-only install: config engine=gigaam with an
     empty model, the checkpoint loaded into the dictation slot, no Whisper
-    holder and a live file queue on the active engine (card-437).
+    holder and a live file queue on the active engine.
 
     Returns (httpd, service); ``service.acquired`` records every engine the
     API reached for, so a test can prove the Whisper loader was never named.
@@ -263,7 +263,7 @@ def gigaam_only_server(tmp_path, monkeypatch):
 
 @pytest.fixture
 def whisper_less_server(tmp_path, monkeypatch):
-    """An install whose config names Whisper with no model (card-458).
+    """An install whose config names Whisper with no model.
 
     Whisper is not installed, so the API must not promise it: the engine list
     carries the available GigaAM reference alone, while the active pair still
@@ -467,7 +467,7 @@ def test_location_publishes_one_entry_point(tmp_path, monkeypatch, gigaam_tools)
     assert [e["id"] for e in location["engines"]] == ["whisper", "gigaam"]
     assert location["base_url"] == "http://127.0.0.1:49321/v1"
     # The language is Russian, but the config names no engine: Whisper stays
-    # active and GigaAM is a reference, not a request default (card-458).
+    # active and GigaAM is a reference, not a request default.
     assert location["active_engine"] == "whisper"
     assert location["active_model"] == "large-v3-turbo"
     assert "default_engine" not in location
@@ -525,7 +525,7 @@ def test_v1_answers_with_the_active_gigaam(channel_server):
 
 def test_v1_answers_with_the_active_whisper(whisper_server):
     # The pinned language is Russian; the active engine is Whisper, and the
-    # language no longer moves a request to GigaAM (card-458).
+    # language no longer moves a request to GigaAM.
     body, ctype = _multipart({"file": ("a.wav", b"RIFF")})
 
     status, payload = _post(
@@ -649,7 +649,7 @@ def test_unavailable_gigaam_refuses_without_falling_back(
     assert error["reason"] == "gigaam_not_installed"
 
 
-# -- the checkpoint's own language set (card-431) --------------------------
+# -- the checkpoint's own language set -------------------------------------
 
 def test_multilingual_capabilities_list_21_languages(multilingual_server):
     from config import LANGS
@@ -820,7 +820,7 @@ def test_transcribe_refuses_an_absent_gigaam_without_whisper(
     assert service.asr.calls == []
 
 
-# -- one API: settings choose, a request never does (card-458) -------------
+# -- one API: settings choose, a request never does ------------------------
 
 def test_capabilities_lists_models_as_states(channel_server, monkeypatch):
     import vibeforma.api_engines as api_engines
@@ -871,7 +871,7 @@ def test_capabilities_lists_models_as_states(channel_server, monkeypatch):
 def test_capabilities_name_an_active_model_outside_the_catalog(tmp_path,
                                                                monkeypatch,
                                                                service):
-    """An active local folder stays listed as the active model (card-435)."""
+    """An active local folder stays listed as the active model."""
     folder = tmp_path / "ct2-model"
     folder.mkdir()
     httpd = _start_channel_server(tmp_path, monkeypatch, service, "v4_rnnt",
@@ -1141,7 +1141,7 @@ class FakeQueue:
         self.job.prompt = kwargs.get("prompt", "")
         self.job.word_timestamps = kwargs.get("word_timestamps")
         self.job.clip_timestamps = kwargs.get("clip_timestamps", "")
-        # The real queue names the engine and model on the job (card-437).
+        # The real queue names the engine and model on the job.
         self.job.engine = str(kwargs.get("engine") or "")
         self.job.model = str(kwargs.get("model") or "")
         if self.job.engine == "gigaam":
@@ -1270,7 +1270,7 @@ def test_v1_verbose_json_matches_the_openai_schema(server, service,
     assert engine.calls[0]["initial_prompt"] is None
 
 
-# -- card-354 audit regressions: F36, F37, F38, F39, F40, F41, F43, F45 ----
+# -- audit regressions: F36, F37, F38, F39, F40, F41, F43, F45 -------------
 
 
 def _spy_rfile(monkeypatch, block_first_read=False):
@@ -1533,7 +1533,7 @@ def test_non_ascii_token_answers_401(server):
     assert status == 200
 
 
-# -- card-354 audit regressions: F42, F47 ---------------------------------
+# -- audit regressions: F42, F47 ------------------------------------------
 
 
 def _raw(httpd, method="GET", path="/health", host=None, origin=None,
@@ -1645,7 +1645,7 @@ def test_v1_verbose_json_ignores_case(server, service, monkeypatch):
     assert set(json.loads(payload)) == {"text"}
 
 
-# -- card-354 audit regressions: F85 --------------------------------------
+# -- audit regressions: F85 -----------------------------------------------
 
 
 def _crafted_wav(frames=4000, rate=100):
@@ -1695,7 +1695,7 @@ def test_transcribe_unusable_wav_answers_400(server, service, tmp_path,
     assert list(tmp_path.glob("_http_in_*")) == []
 
 
-# -- card-354 audit regressions: F84 -----------------------------------------
+# -- audit regressions: F84 --------------------------------------------------
 
 
 def _ops_stub(cfg, pipe=None, http_server=None):
@@ -1800,7 +1800,7 @@ def test_settings_api_start_publishes_actual_port_and_mints_token(
     assert "token" not in location
 
 
-# -- card-354 audit regressions: F65 -----------------------------------------
+# -- audit regressions: F65 --------------------------------------------------
 
 
 @pytest.fixture(scope="module")
@@ -1910,7 +1910,7 @@ def test_ai_notes_follow_the_actual_bound_port(tk_root):
 
 
 # -- a GigaAM-only install: the API speaks the truth without Whisper --------
-# (card-450, card-458): config engine=gigaam with an empty Whisper model.
+# Config engine=gigaam with an empty Whisper model.
 # /capabilities and location.json name the active pair and the GigaAM
 # reference alone; /v1 answers with GigaAM; Whisper is never promised.
 

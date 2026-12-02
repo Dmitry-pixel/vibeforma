@@ -1,4 +1,4 @@
-"""First-time model download without a console (card-408).
+"""First-time model download without a console.
 
 The service runs under ``pythonw``: ``sys.stdout`` and ``sys.stderr`` are
 ``None`` there, and a library progress bar (tqdm under huggingface_hub, the

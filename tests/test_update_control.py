@@ -1,5 +1,5 @@
 """The header update control: button, status row, the two actions, and the
-service side behind them (card-354 F51/F53 regressions)."""
+service side behind them."""
 import json
 import logging
 import subprocess

@@ -1,6 +1,6 @@
 """Recognition confidence: kept on the segment, published, and acted upon.
 
-Card-238 closes finding B10: ``avg_logprob``, ``compression_ratio``,
+``avg_logprob``, ``compression_ratio``,
 ``no_speech_prob`` and ``temperature`` used to be read and thrown away, and a
 word's ``probability`` was not part of the shape at all. Now the JSON formats
 publish all five, and the dictation path treats a low-confidence phrase as a

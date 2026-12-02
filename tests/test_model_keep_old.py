@@ -1,4 +1,4 @@
-"""``model_keep_old=False`` removes only copies inside ``MODELS_DIR`` (card-266).
+"""``model_keep_old=False`` removes only copies inside ``MODELS_DIR``.
 
 Switching away from the current model forgets it; it never deletes the
 person's own folder. The one deletion the switch performs -- a downloaded
@@ -285,7 +285,7 @@ def test_a_genuine_downloaded_name_keeps_its_target(tmp_path):
     assert model_folders.removal_target("", str(models_dir)) is None
 
 
-# -- reload_model keeps the old model when the switch fails (card-266) -----
+# -- reload_model keeps the old model when the switch fails ----------------
 # The engine section: a failed switch must not unload the model that dictation
 # is serving, and cfg["model"] must never point at a model that is not there.
 import asr  # noqa: E402 - the appended section keeps the file's head untouched

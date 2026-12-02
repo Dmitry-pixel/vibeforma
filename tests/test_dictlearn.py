@@ -151,7 +151,7 @@ def test_junk_rows_are_ignored(tmp_path):
     assert rows == [{"from": "wrld", "to": "world", "count": 2}]
 
 
-# -- the cap and the write: add never reports a lost pair (card-370 F14) ----
+# -- the cap and the write: add never reports a lost pair ------------------
 def test_a_full_store_evicts_the_oldest_pair_for_the_new(tmp_path):
     path = str(tmp_path / "corrections.json")
     store = dictlearn.Corrections(path)
@@ -194,7 +194,7 @@ def test_add_pair_does_not_duplicate_the_same_from():
     dictlearn.add_pair(cfg, None, "wrld", "world")
     dictlearn.add_pair(cfg, None, "WRLD", "world")
 
-    # one entry stays, and it is the confirmed one (card-370 F15)
+    # one entry stays, and it is the confirmed one
     assert cfg["dictionary"] == [{"from": "WRLD", "to": "world"}]
 
 

@@ -1,4 +1,4 @@
-"""GigaAM engine (card-385): the optional second engine for dictation.
+"""GigaAM engine: the optional second engine for dictation.
 
 Three checkpoints are offered: v4_rnnt and v4_ctc recognize Russian and
 English, and multilingual_v2_rnnt recognizes twenty-one languages
@@ -18,7 +18,7 @@ package through that swap, and the slot is cleared in ``finally`` - no
 temporary WAV and no ffmpeg. A live preview rides the package's native
 ``GigaAMStreaming`` session; the file mode batches windows through one
 ``forward``/``_decode`` pass, with VAD cutting the silence and honoring
-``clip_timestamps`` (card-464).
+``clip_timestamps``.
 
 What the engine does not report: GigaAM carries no ``avg_logprob``,
 ``no_speech_prob`` or ``compression_ratio`` readings, so its segments never
@@ -54,7 +54,7 @@ MEMORY_AUDIO_PATH = "<memory>"
 # A live preview publishes only the tail of the accumulated text: roughly the
 # last ten seconds of speech, never the whole take.
 STREAM_TAIL_CHARS = 400
-# One batched forward never carries more windows than this (card-464): the
+# One batched forward never carries more windows than this: the
 # file adapter builds batches of the same size and the engine re-checks it.
 MAX_BATCH = 8
 # The VAD checkpoint the package caches beside the ASR checkpoints.
@@ -85,8 +85,8 @@ DEFAULT_MODEL = engine_catalog.DEFAULT_GIGAAM_MODEL
 # and digits, "raw" is unpunctuated with numbers spelled out. Dictation takes
 # the e2e head.
 HEAD = "e2e"
-# The file rules (names, dual-head tokenizers, readiness) moved to
-# ``model_files`` with card-432, so the installer reads them without
+# The file rules (names, dual-head tokenizers, readiness) live in
+# ``model_files``, so the installer reads them without
 # importing this module (numpy lives here); these wrappers keep the
 # engine's surface.
 
@@ -106,7 +106,7 @@ def weight_files(model_id: str) -> tuple[str, ...]:
 
     A dual-head checkpoint is not ready without both of its tokenizers: the
     package downloads them beside the weights, so counting the .ckpt alone
-    would read a half-downloaded folder as a model (card-431).
+    would read a half-downloaded folder as a model.
     """
     return tuple(model_files.weight_files(model_id))
 
@@ -134,7 +134,7 @@ def weights_ready(model_id: str) -> bool:
     """Whether the shared folder already holds this checkpoint's weights.
 
     The settings window asks this for the state row: a checkpoint on disk is
-    loaded, anything else is downloaded on the engine's first use (card-407).
+    loaded, anything else is downloaded on the engine's first use.
     """
     return _weights_ready(root(), str(model_id))
 
@@ -213,7 +213,7 @@ class GigaAMEngine:
         self.last_segments: list[Segment] = []
         self.last_language_hint: dict[str, Any] | None = None
         self.last_timings: dict[str, float] = {}
-        # The native streaming session of the current live take (card-464).
+        # The native streaming session of the current live take.
         # It is rebuilt on a language or model change and dropped by the
         # final pass and by unload; a failed build falls back to the
         # windowed in-memory decode for the rest of this engine's life.
@@ -286,7 +286,7 @@ class GigaAMEngine:
         into ``gigaam`` only after ``load_model`` returned: an interrupted one
         never leaves a folder the next start would read as a model, and the
         package's own progress bar cannot write into the ``None`` streams a
-        windowed interpreter has (card-408). ``fp16_encoder`` defaults to True
+        windowed interpreter has. ``fp16_encoder`` defaults to True
         in the package and is required False on CPU, so it follows the device
         decided here.
         """
@@ -330,7 +330,7 @@ class GigaAMEngine:
 
         ``gigaam.types.Word`` carries text, start and end only; the product's
         ``transcript.Word`` also keeps a probability, which GigaAM does not
-        report, so it stays None (card-464).
+        report, so it stays None.
         """
         out: list[transcript.Word] = []
         for word in words or ():
@@ -359,7 +359,7 @@ class GigaAMEngine:
 
         Only a whole text made of one repeated 1-8 word n-gram is folded: a
         normal phrase with a repeated word inside keeps its words. The
-        filter guards dictation against GigaAM's repetition loops (card-464);
+        filter guards dictation against GigaAM's repetition loops;
         any other repetition is the speech and is left as decoded.
         """
         tokens = str(text or "").split()
@@ -383,7 +383,7 @@ class GigaAMEngine:
 
         The take is already in memory: the thread-local slot is filled
         before ``model.transcribe`` and cleared in ``finally``, so the
-        package's swapped reader never touches a temporary WAV (card-464).
+        package's swapped reader never touches a temporary WAV.
         An empty array is empty text without touching the model.
 
         Words are shifted by the window's absolute start; a window whose
@@ -391,8 +391,7 @@ class GigaAMEngine:
         package's own loop and is dropped. The language tag reaches the
         model only where the checkpoint carries language conditioning
         (``language_embedding`` is not None); a plain checkpoint such as
-        v4_ctc has no such parameter and is called without the keyword
-        (card-431).
+        v4_ctc has no such parameter and is called without the keyword.
         """
         if audio.shape[0] <= 0:
             return "", []
@@ -426,7 +425,7 @@ class GigaAMEngine:
                 previous = text
         return " ".join(pieces).strip(), words
 
-    # -- native streaming of a live preview (card-464) ---------------------
+    # -- native streaming of a live preview ---------------------------------
     def _forget_stream(self) -> None:
         """Drop the live streaming session and everything it published."""
         self._stream = None
@@ -537,7 +536,7 @@ class GigaAMEngine:
         text, _words = self._decode(audio, lang, word_timestamps=False)
         return self._tail(text)
 
-    # -- VAD and batched file inference (card-464) -------------------------
+    # -- VAD and batched file inference -------------------------------------
     def _vad_warn(self, error: Any) -> None:
         """Name an absent VAD once; fixed windows are the fallback."""
         if self._vad_warned:
@@ -596,7 +595,7 @@ class GigaAMEngine:
         The package VAD is used when ``vad.ckpt`` sits in the GigaAM folder;
         otherwise Silero through faster-whisper. Nothing is downloaded here:
         an absent VAD is named once in the log and the caller keeps fixed
-        windows (card-464). An empty list means the take holds no speech.
+        windows. An empty list means the take holds no speech.
         """
         count = int(audio.shape[0])
         if count <= 0:
@@ -728,7 +727,7 @@ class GigaAMEngine:
     def unload(self) -> None:
         """Release the checkpoint's weights; ``load`` can bring them back.
 
-        The engine slots of card-435 keep one model per engine in memory:
+        The engine slots keep one model per engine in memory:
         when a request or a settings switch moves the slot, the replaced
         checkpoint is unloaded here instead of lingering until the process
         ends. The engine object stays usable for a later ``load``.
@@ -758,8 +757,8 @@ class GigaAMEngine:
                    language: str | None = None) -> str:
         """Transcribe 16 kHz float32 mono audio; returns stripped text.
 
-        The take is cut to its first and last speech before anything else
-        (card-464): an absent VAD leaves it untouched, a silent take answers
+        The take is cut to its first and last speech before anything else:
+        an absent VAD leaves it untouched, a silent take answers
         empty without asking the model, and a live partial never touches the
         readings of the last final. A partial rides the native streaming
         session over the new samples of the sliding snapshot; the final pass
@@ -776,7 +775,7 @@ class GigaAMEngine:
         none. A language outside the loaded checkpoint's set is refused
         before the model is asked, and the refusal names the checkpoint and
         its set, so a pinned Ukrainian take says so instead of producing
-        noise (card-431).
+        noise.
         """
         entered = time.monotonic()
         if partial and self._lock.locked():
@@ -886,7 +885,7 @@ class GigaAMEngine:
             self.model = loaded
             self.cfg["gigaam_model"] = name
             # The streaming session holds the old checkpoint: a new model is
-            # a new session, never a stale one (card-464).
+            # a new session, never a stale one.
             self._forget_stream()
         del old
         gc.collect()

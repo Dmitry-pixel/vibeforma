@@ -1,4 +1,4 @@
-"""GigaAM file mode (card-437, card-464): long audio and video.
+"""GigaAM file mode: long audio and video.
 
 The queue knows one file contract: ``transcribe_file(path, ...)`` yields
 ``Segment`` objects, reports duration and progress, and honors pause and
@@ -43,7 +43,7 @@ from transcript import Segment
 # minutes of film. 30 s is this card's product constant, shared with the
 # package's own window bound.
 GIGAAM_CUE_S = 30.0
-# One batched forward pass never carries more windows than this (card-464).
+# One batched forward pass never carries more windows than this.
 GIGAAM_BATCH_SIZE = 8
 # VAD ranges are widened by this at both ends, and a shorter range is the
 # package's own noise, not speech.
@@ -55,8 +55,8 @@ class LanguageUnsupported(ValueError):
     """The checkpoint does not recognize this language; it names both.
 
     The refusal happens before the decode: a Kazakh file on v4_rnnt is a
-    wrong choice, not a transcription of noise (card-431's rule, kept for
-    files by this card).
+    wrong choice, not a transcription of noise (same checkpoint language
+    rule as dictation).
     """
 
     reason = "language_unsupported"
@@ -86,7 +86,7 @@ class GigaAMFiles:
     """The queue's file contract on a GigaAM checkpoint.
 
     Wraps the loaded ``asr_gigaam.GigaAMEngine``; the engine object belongs
-    to the service's slot (card-435), so this adapter is never a second
+    to the service's slot, so this adapter is never a second
     holder of the weights and never loads or unloads anything itself.
     """
 
@@ -153,7 +153,7 @@ class GigaAMFiles:
         Speech ranges are clamped to the clip, shorter than
         ``GIGAAM_VAD_MIN_S`` are dropped and longer ones are cut at
         ``GIGAAM_CUE_S`` through ``asr.audio_windows``. ``None`` from the VAD
-        is the old fixed cut of the slice (card-464).
+        is the old fixed cut of the slice.
         """
         import asr
 
@@ -206,7 +206,7 @@ class GigaAMFiles:
         its absolute place on the file's timeline, empty text adds no
         segment, and the progress moves by samples, never backwards.
         ``initial_prompt`` has no GigaAM counterpart and is ignored here;
-        the queue records it as the job's warning (card-464).
+        the queue records it as the job's warning.
         """
         import asr
 

@@ -227,7 +227,7 @@ def _apply_autostart(create: bool, log: logging.Logger) -> None:
 
 
 def ensure_autostart(create: bool) -> None:
-    """Manage the logon shortcut off the caller's thread (card-382 F31).
+    """Manage the logon shortcut off the caller's thread.
 
     PowerShell can take seconds; the HUD thread that saves settings must keep
     painting. The worker logs the verified outcome, never an assumed one.

@@ -1,4 +1,4 @@
-"""Whisper model revision check and the safe update (card-273).
+"""Whisper model revision check and the safe update.
 
 The revision client is a stub and every model folder is a local fixture, so
 the suite never touches the network. The durable state (last check, declined
@@ -537,7 +537,7 @@ def test_a_successful_update_replaces_the_folder_and_writes_the_marker(
 
 def test_a_successful_update_keeps_the_previous_revision_on_disk(
         dirs, monkeypatch, downloads):
-    """The human's decision (card-308): the previous folder is not deleted.
+    """By design, the previous folder is not deleted.
 
     A kept ``previous-<model>-<revision>`` folder holds the old weights with
     their own marker, so an update that loads fine but behaves worse can be
@@ -700,7 +700,7 @@ def test_a_model_only_in_the_hf_cache_gets_a_copy_and_keeps_the_cache(
 
 def test_the_settings_tab_carries_the_update_controls():
     text = SOURCE.read_text(encoding="utf-8")
-    # Card-407 moved the Whisper updates into the engine's own model block.
+    # Whisper updates live in the engine's own model block.
     tab = _method(text, "_build_whisper_model_block")
     block = _method(text, "_build_model_update_block")
     assert "_build_model_update_block" in tab
@@ -708,7 +708,7 @@ def test_the_settings_tab_carries_the_update_controls():
                  "model.update_check", "self.model_update_button",
                  "self.model_check_button", "self._refresh_model_update"):
         assert name in block, name
-    # Card-422: the button text follows the service state.
+    # The button text follows the service state.
     assert "model.updating" in _method(text, "_refresh_model_update")
 
 

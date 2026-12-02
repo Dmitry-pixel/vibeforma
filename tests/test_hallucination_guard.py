@@ -1,6 +1,6 @@
 """Hallucination guard: thresholds and a stop-list against invented text.
 
-Card-240 (F3, closes B4): silence and music must not turn into text. The
+Silence and music must not turn into text. The
 guard has two entrances -- the engine's own options (silence skip, ratio) and
 a post-filter that cuts a segment only when ``no_speech_prob`` says the
 window is non-speech and the text is a known false phrase or a loop. The F0

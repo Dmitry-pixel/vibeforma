@@ -145,7 +145,7 @@ def sentence_captions(segments: list[Segment],
     it; the next word opens a new cue at its own time.
 
     A segment without words cannot be re-cut and stands as a cue of its own
-    (a block whose alignment was retried carries none, card-239). When no
+    (a block whose alignment was retried carries none). When no
     segment carries words at all, the list comes back cleaned exactly as
     before: the path without word timestamps is unchanged.
 

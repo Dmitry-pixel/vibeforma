@@ -32,7 +32,7 @@ CONTINUOUS_MIN_S = 1.0
 CONTINUOUS_OVERLAP_S = 0.3
 CONTINUOUS_HARD_MAX_S = 240.0
 # How long stop() lets an in-flight chunk handoff settle before it finalizes
-# the take (card-354 F1). The cut removes the chunk from the live buffer
+# the take. The cut removes the chunk from the live buffer
 # before the receiver sees it, and a rejection can only restore it while the
 # take is still open: without this wait stop() drains past a piece the
 # receiver is about to reject and the speech is lost. The budget includes the
@@ -51,14 +51,14 @@ SYSTEM_BLOCK = SYSTEM_RATE * FRAME_MS // 1000
 SYSTEM_BUFFER_S = 30.0
 SYSTEM_PARTIAL_EVERY_S = 4.0
 # Take limits the monitor compares against a float; a hand-edited config.json
-# can carry a string in their place, so they are read through _limit_number
-# (card-354 F5). The values match the config defaults.
+# can carry a string in their place, so they are read through _limit_number.
+# The values match the config defaults.
 MAX_RECORD_S_DEFAULT = 120.0
 SILENCE_MS_DEFAULT = 2000.0
 # A crafted WAV header may claim any sample rate, and wave.open accepts it
 # (a rate of 1 reads fine). The resampler emits about n * 16000 / rate
 # samples, so a small file with a tiny rate blows up into an allocation that
-# exhausts memory before recognition ever starts (card-354 F85). Rates
+# exhausts memory before recognition ever starts. Rates
 # outside this range are refused, and a whole-buffer resample is capped by
 # output seconds, both checked before the filter allocates anything.
 WAV_RATE_MIN = 8000       # telephone narrowband: the lowest real PCM rate
@@ -71,7 +71,7 @@ def _limit_number(cfg, key, default):
 
     A string where a number belongs makes the monitor's ``elapsed >= ...``
     raise, the exception is swallowed per frame, and the auto-stop silently
-    never fires while the log fills with a traceback (card-354 F5). Coerce
+    never fires while the log fills with a traceback. Coerce
     like partial_every_s does and fall back when the value is not a number.
     """
     try:
@@ -330,8 +330,7 @@ class Recorder:
         self._drained = False
         # Set while no chunk is with the receiver, cleared for the duration
         # of a handoff: those frames live in neither buffer, and stop() waits
-        # on this so a rejected piece is restored before the final drain
-        # (card-354 F1).
+        # on this so a rejected piece is restored before the final drain.
         self._handoff_done = threading.Event()
         self._handoff_done.set()
         self._stream = None
@@ -363,7 +362,7 @@ class Recorder:
         self._system_thread = None
         self._system_rate = SYSTEM_RATE
         self._system_block = SYSTEM_BLOCK
-        # A system take is also a file on disk (card-262): every frame goes
+        # A system take is also a file on disk: every frame goes
         # through this writer, whose own bounded queue keeps the capture
         # loop free and memory flat. A microphone take has no writer.
         self._writer = None
@@ -471,7 +470,7 @@ class Recorder:
     def _start_system(self):
         """Take what the default output plays, through the soundcard loopback.
 
-        The take is also a WAV on disk (card-262): the writer is created and
+        The take is also a WAV on disk: the writer is created and
         its date folder validated before the loopback opens, so an unusable
         folder refuses the start instead of losing a take in the middle.
         """
@@ -575,7 +574,7 @@ class Recorder:
         # it out of _frames, and only an unresolved handoff keeps it out of
         # the drain below. Wait out the rest of the settle budget so a
         # rejected piece is back in the live buffer before stop() finalizes
-        # the take (card-354 F1). The joins above already consumed part of
+        # the take. The joins above already consumed part of
         # the budget, so the whole wait stays bounded by CHUNK_HANDOFF_WAIT_S.
         if not self._handoff_done.wait(
                 timeout=max(0.0, CHUNK_HANDOFF_WAIT_S
@@ -789,8 +788,7 @@ class Recorder:
             self._quiet_samples = self._chunk_samples
             self._voiced_samples = 0
             # From here the chunk lives only with the receiver: mark the take
-            # unsettled so stop() waits for the outcome before it drains
-            # (card-354 F1).
+            # unsettled so stop() waits for the outcome before it drains.
             self._handoff_done.clear()
         try:
             chunk = np.concatenate(chunk_frames)
@@ -816,7 +814,7 @@ class Recorder:
                     # the settle window and said no. These frames are in no
                     # buffer anymore, so the piece is gone from the text and
                     # the history. Name the loss instead of claiming the
-                    # chunk was kept (card-354 F1).
+                    # chunk was kept.
                     self.log.warning(
                         "Continuous chunk lost: %.0f s were still with a "
                         "receiver that outlived the stop wait",

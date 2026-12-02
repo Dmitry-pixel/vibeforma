@@ -2,8 +2,7 @@
 
 No torch is needed for any of this: find is injected, except in the tests
 that must go through the real venv. app/ is on sys.path, so the vendored
-gigaam package is found there while torch is absent: the gap is torch
-(card-398).
+gigaam package is found there while torch is absent: the gap is torch.
 """
 import engine_catalog
 
@@ -105,7 +104,7 @@ def test_choose_reads_an_empty_value_as_whisper():
 
 def test_vendored_gigaam_leaves_torch_as_the_gap():
     # The real find over this venv: app/gigaam/ answers for the package, and
-    # torch is the one requirement still missing (card-398).
+    # torch is the one requirement still missing.
     assert engine_catalog.probe("gigaam") == (
         False, "engine.reason.torch_missing")
 
@@ -131,7 +130,7 @@ def test_create_returns_whisper_directly_for_the_default():
     assert (reason, log.lines) == ("", [])
 
 
-# -- the checkpoint's own language set (card-431) --------------------------
+# -- the checkpoint's own language set -------------------------------------
 
 def test_multilingual_checkpoint_declares_21_languages():
     assert engine_catalog.GIGAAM_MODELS == (
@@ -170,7 +169,7 @@ def test_choose_keeps_gigaam_for_a_multilingual_language():
             "whisper", "engine.reason.language")
 
 
-# -- the active engine and model are settings, not a request (card-458) -----
+# -- the active engine and model are settings, not a request ---------------
 
 import vibeforma.api_engines as api_engines  # noqa: E402
 

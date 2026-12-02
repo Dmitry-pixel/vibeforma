@@ -1124,7 +1124,7 @@ def test_file_panel_bar_moves_while_running_has_no_percent(monkeypatch):
     assert flat_first[0] == 0 and flat_first[2] == 42.0
 
 
-# -- 7. a Whisper-less install: the folder mode refuses by name (card-449) --
+# -- 7. a Whisper-less install: the folder mode refuses by name ------------
 
 WHISPER_REFUSAL = "File mode is unavailable: the Whisper model is not installed"
 
@@ -1141,7 +1141,7 @@ class _NoticeTray:
 
 
 def _gigaam_only_service():
-    """The state card-449 leaves behind: no queue, one named refusal."""
+    """The state left behind: no queue, one named refusal."""
     from vibeforma.service import Service
 
     cfg = {"locale": "en", "language": "ru", "model": "", "engine": "gigaam",
@@ -1187,7 +1187,7 @@ def test_gigaam_only_cli_folder_and_cancel_name_the_reason():
 
 
 def test_gigaam_only_refusal_is_the_same_words_everywhere(tmp_path):
-    # One reason, one text: the tray, the CLI channel and card-450's /jobs all
+    # One reason, one text: the tray, the CLI channel and HTTP /jobs all
     # read the same accessor, so the person never hears two explanations.
     svc = _gigaam_only_service()
     answer = svc._transcribe_file_request({"path": "clip.wav"},

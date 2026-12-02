@@ -8,7 +8,7 @@ from typing import Any
 import dictionary
 import snippets
 
-VERSION = "0.5.20"
+VERSION = "0.5.21"
 
 SERVICE_DIR = os.path.dirname(os.path.abspath(__file__))
 # The service folder holds run.cmd and main.py both in a source checkout
@@ -63,7 +63,7 @@ LANGS = (
     "zh", "ja", "ko",
 )
 
-# Final dictation pass presets (card-265): the default and the accepted
+# Final dictation pass presets: the default and the accepted
 # codes. The engine maps each code to its beam and temperature in
 # ``asr.quality_preset``; a missing or unknown value reads as the default, so
 # an old config and a hand-edited typo keep the shipped behavior.
@@ -81,7 +81,7 @@ from model_catalog import MODELS as MODELS  # noqa: E402
 # Native names (endonyms) shown in the UI: every language is written in
 # that language itself. The table covers every language the product can
 # recognize - Whisper's menu (LANGS) and the GigaAM Multilingual-v2 set;
-# the menu itself stays LANGS (card-431).
+# the menu itself stays LANGS.
 LANG_NAMES = {
     "en": "English", "ru": "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
     "uk": "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430", "de": "Deutsch",
@@ -91,7 +91,7 @@ LANG_NAMES = {
     "tr": "Türkçe", "he": "עברית", "ar": "العربية", "fa": "فارسی",
     "hi": "हिन्दी", "th": "ไทย", "vi": "Tiếng Việt", "zh": "中文",
     "ja": "日本語", "ko": "한국어",
-    # The 12 further languages of GigaAM Multilingual-v2 (card-431).
+    # The 12 further languages of GigaAM Multilingual-v2.
     "kk": "\u049a\u0430\u0437\u0430\u049b\u0448\u0430", "ky": "\u041a\u044b\u0440\u0433\u044b\u0437\u0447\u0430",
     "uz": "O\u02bbzbekcha", "be": "\u0411\u0435\u043b\u0430\u0440\u0443\u0441\u043a\u0430\u044f",
     "ba": "\u0411\u0430\u0448\u04a1\u043e\u0440\u0442\u0441\u0430", "ka": "\u10e5\u10d0\u10e0\u10d7\u10e3\u10da\u10d8",
@@ -105,15 +105,15 @@ DEFAULTS = {
     "hold_to_talk": False,              # hotkey held while talking, released to stop
     "input_device": "",                 # substring of the device name
     "audio_source": "microphone",       # microphone | system
-    # System audio takes are written as WAV with TXT and SRT beside them
-    # (card-262); empty means Documents\VibeForma\Recordings.
+    # System audio takes are written as WAV with TXT and SRT beside them;
+    # empty means Documents\VibeForma\Recordings.
     "system_recordings_dir": "",
     "model": "large-v3-turbo",          # catalog name, HF repo id, or a CT2 model folder
-    # Saved local CT2 folders (card-264): [{name, path}] with the name and an
+    # Saved local CT2 folders: [{name, path}] with the name and an
     # absolute path only. Validity is computed when the list is drawn; an old
     # config without this key reads as an empty list.
     "model_folders": [],
-    # Dictation engine (card-385): whisper is shipped; gigaam is optional and
+    # Dictation engine: whisper is shipped; gigaam is optional and
     # present only where its package and torch are installed.
     "engine": "whisper",                # whisper | gigaam
     "gigaam_model": "v4_rnnt",          # checkpoint id, see engine_catalog.GIGAAM_MODELS
@@ -126,7 +126,7 @@ DEFAULTS = {
     "dictation_context": False,         # previous phrase + selected text as hotwords (opt-in)
     "dictionary": [],                   # {"from", "to"} pairs, post-ASR replacements
     "snippets": [],                     # {"trigger", "text"} pairs, post-ASR expansion
-    "app_profiles": [],                 # per-app dictionary and snippets (card-251)
+    "app_profiles": [],                 # per-app dictionary and snippets
     "text_rules": False,                # backtrack and spoken lists (opt-in)
     "text_cleanup": False,              # numbers, fillers, capitals (opt-in)
     "history": False,                   # keep a local dictation history (opt-in)
@@ -171,7 +171,7 @@ DEFAULTS = {
     "update_check": True,               # background check for newer releases
     "update_interval_h": 2,             # hours between checks
     "auto_update": "notify",            # notify (ask) | auto (explicit opt-in)
-    # Whisper models from Hugging Face (card-273): a background pass compares
+    # Whisper models from Hugging Face: a background pass compares
     # the repo's commit sha with the sidecar marker of each catalog folder
     # under MODELS_DIR; the update itself is always by consent.
     "model_update_check": True,         # background model revision check
@@ -212,7 +212,7 @@ def save(cfg: dict[str, Any]) -> None:
         os.replace(tmp, CONFIG_PATH)
 
 
-# -- by-app profiles (card-251) ---------------------------------------------
+# -- by-app profiles --------------------------------------------------------
 # One profile binds a window to its own dictionary and snippets: the
 # process name ("Code.exe" or "code"), a window-title fragment, or both. A
 # take is matched by the address captured at recording start, so the

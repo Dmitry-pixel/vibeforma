@@ -16,7 +16,7 @@ from .base import ServiceHost
 
 class HistoryActions(ServiceHost):
     if TYPE_CHECKING:
-        # Implemented by the settings part of Service (card-385).
+        # Implemented by the settings part of Service.
         def current_engine(self) -> str: ...
 
     # -- dictionary / history ----------------------------------------------
@@ -125,7 +125,7 @@ class HistoryActions(ServiceHost):
         """Recognition language from the tray quick menu."""
         if code not in LANGS:
             return
-        # The dictation engine decides what it can recognize (card-385): a
+        # The dictation engine decides what it can recognize: a
         # language outside its checkpoint's set never lands in the config -
         # the person is told, the pinned language stays.
         if not engine_catalog.supports_language(

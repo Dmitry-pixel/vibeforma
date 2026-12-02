@@ -3,7 +3,7 @@
 faster-whisper resets ``initial_prompt`` after every 30 s window, so a term
 that lives there stops working from the second one. The dictionary travels in
 ``hotwords`` instead, which the library re-applies to each window. These
-tests pin the three promises of card-237: the per-window parameter is sent on
+tests pin three promises: the per-window parameter is sent on
 every engine path, the prompt teaches the target form (``to``), and the token
 budget is filled by correction frequency rather than dictionary order.
 """

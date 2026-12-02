@@ -116,7 +116,7 @@ def test_a_pause_at_the_seam_still_closes_the_cue():
 
 def test_a_wordless_segment_keeps_its_own_cue():
     first = Segment(0.0, 1.0, "", words=[_w(0.0, 1.0, " first")])
-    # A block whose alignment was retried carries no words (card-239).
+    # A block whose alignment was retried carries no words.
     middle = Segment(1.0, 2.0, " no words here")
     last = Segment(2.0, 3.0, "", words=[_w(2.0, 3.0, " third")])
 
@@ -207,7 +207,7 @@ def test_json_keeps_the_engine_segments():
     assert payload["segments"][0]["text"] == "first. second"
 
 
-# -- the engine's words survive the dedupe (card-239 interaction) ----------
+# -- the engine's words survive the dedupe ---------------------------------
 def test_a_clipped_start_takes_the_words_before_it():
     words = [asr.Word(0.0, 1.0, " one"), asr.Word(1.0, 2.0, " two")]
 

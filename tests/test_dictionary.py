@@ -60,7 +60,7 @@ def test_normalize_caps_the_entry_list():
     assert len(dictionary.normalize(raw)) == dictionary.MAX_ENTRIES
 
 
-# -- NFC and the matcher-shaped key (card-370 F17) --------------------------
+# -- NFC and the matcher-shaped key ----------------------------------------
 def test_entries_and_text_meet_in_nfc():
     entries = dictionary.normalize([{"from": "cafe\u0301", "to": "X"}])
     assert entries == [{"from": "caf\u00e9", "to": "X"}]
@@ -107,7 +107,7 @@ def test_hotwords_stay_within_the_prompt_budget():
     assert dictionary.estimate_tokens(merged) <= dictionary.MAX_PROMPT
 
 
-# -- the profile merge (card-251) ------------------------------------------
+# -- the profile merge -----------------------------------------------------
 def test_profile_merge_puts_its_entries_over_the_global_list():
     merged = dictionary.merge(
         [{"from": "term", "to": "Global"}, {"from": "other", "to": "Other"}],
@@ -122,7 +122,7 @@ def test_profile_merge_without_a_profile_keeps_the_global_list():
     assert dictionary.merge(None, None) == []
 
 
-# -- a bias-only profile entry keeps the global replacement (card-370 F16) --
+# -- a bias-only profile entry keeps the global replacement ----------------
 def test_profile_bias_only_term_keeps_the_global_replacement():
     merged = dictionary.merge([{"from": "vibra", "to": "VibeForma"}],
                               [{"from": "vibra", "to": ""}])

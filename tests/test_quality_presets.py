@@ -1,4 +1,4 @@
-"""Recognition quality presets (card-265).
+"""Recognition quality presets.
 
 Three presets set the final dictation pass only: normal keeps beam 5 and the
 0.0 -> 0.2 fallback ladder, accurate uses beam 10 at one temperature, fast

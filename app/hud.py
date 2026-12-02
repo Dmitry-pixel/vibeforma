@@ -366,7 +366,7 @@ def update_button_style() -> dict:
 
     ``disabledforeground`` is set explicitly: left unset, Tk paints a
     disabled label in the system grey, which all but disappears on the
-    translucent accent at a low ``hud_alpha`` (card-425).
+    translucent accent at a low ``hud_alpha``.
     """
     return {"fg": UPD_FG, "bg": ACCENT, "disabledforeground": UPD_FG}
 
@@ -390,7 +390,7 @@ def update_view(st, now=None) -> dict:
     the worker returns, so the panel and the status label read the same
     fact as the hotkey guard. ``update_started`` is the worker's monotonic
     stamp; a missing or zero stamp has no time to show, so the text stays
-    empty instead of claiming a second that never passed (card-406).
+    empty instead of claiming a second that never passed.
     """
     hidden = {"visible": False, "text": "", "disabled": False}
     if st.get("state") != "updating":
@@ -595,8 +595,8 @@ class Hud:
             activeforeground="#FFFFFF", relief="flat", bd=0,
             cursor="hand2", padx=px(8), pady=px(5))
         self.insert_btn.pack(fill="x", padx=px(12), pady=(0, px(4)))
-        # A doubtful draft offers one wider pass and one rollback of it
-        # (card-247). The row exists only while the service offers either.
+        # A doubtful draft offers one wider pass and one rollback of it.
+        # The row exists only while the service offers either.
         self.offers = tk.Frame(self.actions, bg=BG)
         self.retry_btn = tk.Button(
             self.offers, text=self.svc.tr("draft.retry"),
@@ -718,7 +718,7 @@ class Hud:
 
         ``states.updating`` stays the tray's word -- the tray calls it with
         no clock -- so the timed form is a key of its own, and a missing
-        translation falls back to the shared word (card-406).
+        translation falls back to the shared word.
         """
         if key == "updating" and clock:
             timed = self.svc.tr("states.updating_time", t=clock)
@@ -742,7 +742,7 @@ class Hud:
         A running install owns the button: it stays in place, reads
         "Updating... mm:ss" and takes no cursor, so the click dies at the
         widget instead of starting a second bootstrap -- and ``_on_update``
-        refuses it as well (card-406).
+        refuses it as well.
         """
         rel = self.svc.pending_update
         if install["visible"]:

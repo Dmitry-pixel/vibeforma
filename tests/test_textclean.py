@@ -1,4 +1,4 @@
-"""Opt-in text cleanup: numbers, fillers, capitals, protection (card-254)."""
+"""Opt-in text cleanup: numbers, fillers, capitals, protection."""
 import importlib.util
 import sys
 import types
@@ -258,7 +258,7 @@ def test_a_capital_after_a_protected_span_still_works():
         "\u0421\u043c\u043e\u0442\u0440\u0438 `file_name.py`. \u0413\u043e\u0442\u043e\u0432\u043e")
 
 
-# -- the dot inside an abbreviation opens no sentence (card-370 F3) ---------
+# -- the dot inside an abbreviation opens no sentence ------------------------
 def test_a_dot_inside_a_cyrillic_abbreviation_changes_nothing():
     # "It i.e. an example." and "It etc. and so on an example."
     abbr = ("\u042d\u0442\u043e \u0442.\u0435. "

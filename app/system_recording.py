@@ -172,7 +172,7 @@ class WavWriter:
         ``close`` joins the writer thread and seals the file, so a block handed
         over after it (the capture thread that outlived ``stop``'s bounded
         join) can reach nothing. It is counted as dropped, never accepted
-        with a True that hides the lost frame (card-354 F2).
+        with a True that hides the lost frame.
         """
         block = pcm_bytes(frame)
         if not block:

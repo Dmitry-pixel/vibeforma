@@ -51,7 +51,7 @@ def test_empty_query_matches_everything():
     assert settings_window.history_matches({"text": "x"}, "  ")
 
 
-# -- delete and clear wiring (card-389: F74, F77) ----------------------------
+# -- delete and clear wiring -----------------------------------------------
 
 
 class UiService:
@@ -79,7 +79,7 @@ class UiService:
 
 
 class HistoryHost(settings_window.SettingsWindow):
-    """Only the History tab, built on a bare class shell (card-267 pattern)."""
+    """Only the History tab, built on a bare class shell."""
 
     def __init__(self, root, svc):
         self.win = root

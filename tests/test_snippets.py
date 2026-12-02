@@ -80,7 +80,7 @@ def test_normalize_drops_duplicates_and_invalid_items():
 
 
 def test_normalize_refuses_pairs_over_the_limits():
-    # over the cap the pair is refused, not cut and kept (card-370 F19):
+    # over the cap the pair is refused, not cut and kept:
     # a trigger trimmed mid-word matches nothing, and a trimmed text
     # silently loses its tail
     assert snippets.normalize([
@@ -456,7 +456,7 @@ def test_dictionary_runs_before_snippets():
     assert svc.live["draft"] == "EXPANDED"
 
 
-# -- the profile merge (card-251) ------------------------------------------
+# -- the profile merge -----------------------------------------------------
 def test_profile_merge_puts_its_snippets_over_the_global_list():
     merged = snippets.merge(
         [{"trigger": "sig", "text": "Global"},

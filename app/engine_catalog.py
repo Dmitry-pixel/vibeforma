@@ -8,7 +8,7 @@ guess, and every refusal carries its reason key for the UI to localize.
 
 Dictation and the HTTP API read this registry: the API's active engine uses
 the same package probe for availability, while files, history retry and the
-model manager stay on Whisper (card-385, card-428, card-458).
+model manager stay on Whisper.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ DEFAULT_ENGINE = WHISPER
 # The checkpoints the package ships, and the languages each was trained for.
 # The set belongs to the checkpoint: v4 understands Russian and English, and
 # Multilingual-v2 understands twenty-one languages. A pinned language outside
-# the loaded checkpoint's set never reaches it (card-431).
+# the loaded checkpoint's set never reaches it.
 GIGAAM_MODELS = ("v4_rnnt", "v4_ctc", "multilingual_v2_rnnt")
 DEFAULT_GIGAAM_MODEL = "v4_rnnt"
 GIGAAM_MODEL_LANGUAGES: dict[str, tuple[str, ...]] = {

@@ -1,4 +1,4 @@
-"""Local model folders on the Model tab (card-264).
+"""Local model folders on the Model tab.
 
 A CTranslate2 model folder is a record in ``model_folders``: a name and an
 absolute path, nothing else. Validity is computed whenever the list is drawn
@@ -274,7 +274,7 @@ def test_save_writes_the_folder_list():
 
 
 def test_the_model_tab_carries_the_folder_controls():
-    # Card-407 moved the Whisper rows into the engine's own model block.
+    # The Whisper rows live in the engine's own model block.
     block = _method(_source(), "_build_whisper_model_block")
     for name in ("model.local_g", "model.local_note", "self.folder_list",
                  "model.folder_add", "model.folder_use",

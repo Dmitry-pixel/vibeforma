@@ -1,4 +1,4 @@
-"""Autostart (card-382 F31/F32): quote-safe paths, honest logs, no HUD stall."""
+"""Autostart: quote-safe paths, honest logs, no HUD stall."""
 import subprocess
 import sys
 import threading

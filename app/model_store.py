@@ -1,4 +1,4 @@
-"""One model store for the installer and the settings (card-432, card-433).
+"""One model store for the installer and the settings.
 
 ``download`` fetches one catalog entry into an explicit models root with a
 progress dict and a cancel event, never a second copy of what is already on
@@ -13,7 +13,7 @@ because fetching one needs the venv's huggingface_hub, not this process.
 ``threading.Event`` — one object per download, so two models never share a
 cancel and the caller can queue them.
 
-The disk slots live here too (card-455): one catalog model per engine and at
+The disk slots live here too: one catalog model per engine and at
 most two on disk, read from the files alone (``models_on_disk``), refused by
 name before a byte is fetched (``check_slot``).
 """
@@ -158,7 +158,7 @@ def delete(
     ``active`` is exactly the set of values the caller treats as active - the
     values the service may load next start, so their files stay. Which values
     those are is the caller's decision; the store never reads the config. A
-    folder value belongs to the person, never to this store (card-266).
+    folder value belongs to the person, never to this store.
     Returns True when files were removed.
     """
     active = {str(value) for value in (active or ())}

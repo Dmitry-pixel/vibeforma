@@ -205,7 +205,6 @@ def run(args, log):
             elif configured and not args.dry_run and model_is_local(configured):
                 # a CT2 folder or a cached repo id: keep it, and neither
                 # download the catalog default nor reserve space for it
-                # (card-354 F52)
                 log.write(f"Existing config found - local model {configured}")
                 local_model = True
                 choice = {"models": [], "model": configured, "gigaam_model": "", "language": ""}

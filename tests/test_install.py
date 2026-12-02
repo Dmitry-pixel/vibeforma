@@ -100,7 +100,7 @@ class RecordingLog:
         self.lines.append(message)
 
 
-# -- the GigaAM dependency step (card-398) ----------------------------------
+# -- the GigaAM dependency step --------------------------------------------
 
 # the step asks the .venv interpreter, never the installer's own run
 PROBE = ["vp.exe", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"]
@@ -401,7 +401,7 @@ def test_run_logged_decodes_cyrillic_without_error_utf_paths():
 
 
 # ---------------------------------------------------------------------------
-# card-354 F52: config.json may name a CT2 model folder (or a repo id whose
+# config.json may name a CT2 model folder (or a repo id whose
 # snapshot sits in the shared Hugging Face cache). An unattended update runs
 # without --model and must keep that value: no dialog, no catalog default
 # download, no disk reservation for a model that is already on disk. Nothing
@@ -515,7 +515,7 @@ def test_dry_run_with_a_folder_config_plans_without_crashing(monkeypatch, tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# card-403: a service run from the sources keeps its runtime next to the code
+# A service run from the sources keeps its runtime next to the code
 # (app/config.py puts DATA_DIR in app/), so copy_app must take the product
 # entries and leave config.json, statistics, history, locks, logs, models and
 # recorded audio behind. The target config comes from the config step.
@@ -625,7 +625,7 @@ def test_a_reinstall_keeps_the_targets_model_and_language(
 
 
 # ---------------------------------------------------------------------------
-# card-432: the wizard's set reaches the store as one source; explicit flags
+# The wizard's set reaches the store as one source; explicit flags
 # close the dialog; a cancelled download stays soft; config names the pair.
 
 class StepSpy:
@@ -650,7 +650,7 @@ def card432_argv(monkeypatch, target, log, *extra):
 @pytest.mark.windows
 def test_model_flag_alone_installs_one_model_without_the_window(
         monkeypatch, tmp_path):
-    """card-430's contract: --model ... --cpu = one model, no dialog."""
+    """Contract: --model ... --cpu = one model, no dialog."""
     target = tmp_path / "vf"
     card432_argv(monkeypatch, target, tmp_path / "install.log",
                  "--model", "small", "--cpu")
@@ -723,7 +723,7 @@ def test_unknown_model_id_in_the_list_is_rejected_before_writing(
 @pytest.mark.windows
 def test_models_flag_refuses_two_models_of_one_engine_before_writing(
         monkeypatch, tmp_path):
-    """card-456: one model per engine, refused by name before any write."""
+    """One model per engine, refused by name before any write."""
     target = tmp_path / "vf"
     log = tmp_path / "install.log"
     card432_argv(monkeypatch, target, log, "--models", "large-v3,medium")
@@ -826,7 +826,7 @@ def test_explicit_system_default_clears_the_stored_microphone(
 
 def test_input_device_is_written_even_when_the_device_change_is_declined(
         tmp_path):
-    """card-456: the microphone write does not depend on the device answer."""
+    """The microphone write does not depend on the device answer."""
     import install_steps
 
     target = tmp_path / "vf"

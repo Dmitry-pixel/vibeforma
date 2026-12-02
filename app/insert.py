@@ -27,7 +27,7 @@ SELECTION_POLL_S = 0.02    # clipboard settle step after the copy keystroke
 SELECTION_POLLS = 10       # the copy never blocks a take for more than ~0.2 s
 # A take is stopped with the same combo that starts it, so the paste can be
 # sent while Ctrl and Alt are still physically held. The target then sees
-# Ctrl+Alt+Shift+Insert and inserts nothing (measured 2026-11-26 in Chromium:
+# Ctrl+Alt+Shift+Insert and inserts nothing (measured in Chromium:
 # Shift+Insert pastes, Ctrl+Alt+Shift+Insert does not) — the phrase silently
 # stays on the clipboard while the log says "Pasted". Waiting for the release
 # costs a few milliseconds and makes the paste land every time.
@@ -54,7 +54,7 @@ def read_selected_text(log: logging.Logger | None = None) -> str:
     """The selected text of the focused window, read through the clipboard.
 
     Ctrl+Insert copies under any keyboard layout; Ctrl+C is a character
-    shortcut and was measured to fail on a non-Latin layout (2026-11-19).
+    shortcut and was measured to fail on a non-Latin layout.
     The user's clipboard is saved first and put back when the copy left our
     own reading there, so a take never leaves a foreign selection on the
     clipboard. No selection, an app without a copy shortcut or a failed
@@ -490,7 +490,7 @@ def insert_text(text: str, restore_clipboard: bool = True,
     own_seq = clipboard_sequence()
 
     # The stopping combo may still be held: a paste sent under Ctrl+Alt is
-    # not a paste in any app (measured in Chromium 2026-11-26). The window is
+    # not a paste in any app (measured in Chromium). The window is
     # checked again after the wait, so the aim stays the latest one.
     keys_clean = wait_for_modifiers_released(log=log)
 
@@ -510,7 +510,7 @@ def insert_text(text: str, restore_clipboard: bool = True,
         return RESULT_COPIED
     if paste_method == "shift_insert":
         # Layout-independent: Ctrl+V with a Russian keyboard layout never
-        # pastes (measured 2026-11-19); Shift+Insert works on every layout.
+        # pastes; Shift+Insert works on every layout.
         with kb.pressed(Key.shift):
             kb.press(Key.insert)
             kb.release(Key.insert)
@@ -541,8 +541,8 @@ def insert_text(text: str, restore_clipboard: bool = True,
             # stays on the clipboard as the fallback the person can paste by hand.
             log.info("Paste may have missed — the text stays in the clipboard")
     if not keys_clean:
-        # Under a still-held combo the keystroke is not a paste in any app
-        # (measured 2026-11-26): report the text as copied, not pasted, so
+        # Under a still-held combo the keystroke is not a paste in any app:
+        # report the text as copied, not pasted, so
         # the caller keeps the clipboard fallback and offers no undo for a
         # paste that did not land.
         return RESULT_COPIED

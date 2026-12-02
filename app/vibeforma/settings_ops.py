@@ -27,7 +27,7 @@ from .base import ServiceHost
 from .http_api import publish_location, start_http_api
 from .util import ensure_autostart
 
-# The Whisper fetch child of the settings list (card-433). The service may
+# The Whisper fetch child of the settings list. The service may
 # run under pythonw, where the hub's progress bar has no stream, and the
 # store itself must stay stdlib; so the fetch goes to a plain child of this
 # venv printing "PROGRESS done total" lines, the same shape the installer's
@@ -63,7 +63,7 @@ def _stream_progress(progress: dict[str, Any], model_id: str,
 
 def whisper_download_runner(entry: Any, root: str, progress: dict[str, Any],
                             cancel: threading.Event | None) -> str:
-    """Fetch one CT2 folder with a child of this venv (card-433).
+    """Fetch one CT2 folder with a child of this venv.
 
     ``model_store.download`` hands Whisper entries here and fails without a
     runner (the fetch needs the venv's huggingface_hub, not this process).
@@ -133,19 +133,19 @@ def _model_bytes(entry: Any, root: str) -> int:
 
 
 class SettingsOps(ServiceHost):
-    # The dictation engine field (card-385): the core initializes it in
+    # The dictation engine field: the core initializes it in
     # __init__. self.asr mirrors the Whisper slot rather than holding a model
-    # of its own (card-435): the file queue takes its engine per job, so a
+    # of its own: the file queue takes its engine per job, so a
     # released checkpoint leaves no holder behind. The HTTP API chooses an
-    # engine and a model per request (card-428, card-435) and shares the
+    # engine and a model per request and shares the
     # service's engine slots: one loaded model per engine, everywhere.
     dictation_asr: Any
     engine_slot: dict[str, Any]
     _engine_slot_model: dict[str, str]
-    # The CLI pipe (card-396): the core initializes it in __init__; settings
+    # The CLI pipe: the core initializes it in __init__; settings
     # save publishes whether the channel listens.
     pipe: Any
-    # The model manager of the settings list (card-433): one download runs
+    # The model manager of the settings list: one download runs
     # at a time, and its cancel event is what cancel_download pulls.
     _model_cancel: threading.Event | None = None
     _model_busy: bool = False
@@ -271,7 +271,7 @@ class SettingsOps(ServiceHost):
     def _drop_http_engine(self, engine_id: str) -> None:
         """Release an engine only the API was holding.
 
-        The slots are shared with dictation (card-435): an engine the live
+        The slots are shared with dictation: an engine the live
         dictation or the file mode still answers on keeps its weights, and
         only the API's own copy leaves memory here.
         """
@@ -296,7 +296,7 @@ class SettingsOps(ServiceHost):
     def _whisper_engine(self) -> Any:
         """The Whisper a human switch runs on, taken from the slot when empty.
 
-        ``self.asr`` mirrors the slot (card-435): after a request moved it to
+        ``self.asr`` mirrors the slot: after a request moved it to
         another checkpoint the holder is empty, and the person's own switch
         brings the config's model back through the same slot instead of
         building a second one.
@@ -343,12 +343,12 @@ class SettingsOps(ServiceHost):
         if (getattr(self, "asr", None) is None
                 and "model" in self.cfg
                 and not str(self.cfg.get("model") or "").strip()):
-            # A GigaAM-only install (card-449): no Whisper in the slot and no
+            # A GigaAM-only install: no Whisper in the slot and no
             # config model to recover one from, so the switch has nothing to
             # run on. The refusal is named here, before the thread and before
-            # any engine call: no save, no download in disguise (card-451).
+            # any engine call: no save, no download in disguise.
             # The download button of the language-model list is the one
-            # visible path (card-433).
+            # visible path.
             self._publish_model_switch(
                 name, False, "model.whisper_not_installed")
             if self.tray:
@@ -388,7 +388,7 @@ class SettingsOps(ServiceHost):
         threading.Thread(target=_load, daemon=True).start()
 
     def _publish_model_switch(self, name: str, ok: bool, reason: str) -> None:
-        """Record the switch outcome for the settings window (card-407).
+        """Record the switch outcome for the settings window.
 
         The window reads this after a save and puts the Active model field
         back on the model that is really serving, naming the cause. A reason
@@ -401,7 +401,7 @@ class SettingsOps(ServiceHost):
             return
         live["model_switch"] = {"name": name, "ok": ok, "reason": reason}
 
-    # -- dictation engine (card-385) ----------------------------------------
+    # -- dictation engine ---------------------------------------------------
     def current_engine(self) -> str:
         return str(self.cfg.get("engine") or engine_catalog.DEFAULT_ENGINE)
 
@@ -414,13 +414,12 @@ class SettingsOps(ServiceHost):
                     and "model" in self.cfg
                     and not str(self.cfg.get("model") or "").strip()):
                 # Whisper with no model of its own has nothing to load here:
-                # the same kind of unavailability a missing package names
-                # (card-451).
+                # the same kind of unavailability a missing package names.
                 ok, reason = False, "engine.not_installed"
             if (ok and item.id == engine_catalog.GIGAAM
                     and "gigaam_model" in self.cfg
                     and not str(self.cfg.get("gigaam_model") or "").strip()):
-                # The checkpoint was deleted (card-457): without a value the
+                # The checkpoint was deleted: without a value the
                 # switch would silently take the package default and fetch
                 # it, so the engine reads unavailable until a model is picked.
                 ok, reason = False, "engine.gigaam_not_installed"
@@ -453,7 +452,7 @@ class SettingsOps(ServiceHost):
         job from the same slot, the HTTP API chooses per request, and a refused
         or failed load leaves the config value exactly where it was - the
         reason lands in the notification. Both branches go through the engine
-        slot (card-435): a model the API already loaded is reused, never
+        slot: a model the API already loaded is reused, never
         doubled, and a replaced one leaves memory and every holder's name.
         """
         ok, reason = engine_catalog.probe(name)
@@ -462,12 +461,12 @@ class SettingsOps(ServiceHost):
                 and not str(self.cfg.get("model") or "").strip()):
             # A GigaAM-only install has no Whisper model to switch to: the
             # refusal names it before any load, and the config keeps the
-            # engine the service can actually serve (card-451).
+            # engine the service can actually serve.
             ok, reason = False, "engine.not_installed"
         if (ok and name == engine_catalog.GIGAAM
                 and "gigaam_model" in self.cfg
                 and not str(self.cfg.get("gigaam_model") or "").strip()):
-            # The GigaAM checkpoint was deleted (card-457): the load would
+            # The GigaAM checkpoint was deleted: the load would
             # fall back to the package default and download it in disguise.
             ok, reason = False, "engine.gigaam_not_installed"
         if ok and not engine_catalog.supports_language(
@@ -488,7 +487,7 @@ class SettingsOps(ServiceHost):
                 # The gate above refused an empty config model, so the slot
                 # answers with the config's Whisper: adopting the service's
                 # holder or rebuilding it, and releasing whatever model an
-                # API request left in it (card-435, card-451).
+                # API request left in it.
                 model = str(self.cfg.get("model") or "").strip()
                 self.dictation_asr = self.acquire(
                     engine_catalog.WHISPER, model)
@@ -499,7 +498,7 @@ class SettingsOps(ServiceHost):
             else:
                 model = str(self.cfg.get("gigaam_model")
                             or asr_gigaam.DEFAULT_MODEL)
-                # One holder per engine (card-435): the slot answers with the
+                # One holder per engine: the slot answers with the
                 # config's checkpoint, loading it only when another one sits
                 # in memory.
                 self.dictation_asr = self.acquire(engine_catalog.GIGAAM,
@@ -534,7 +533,7 @@ class SettingsOps(ServiceHost):
                     self.tray.notify(self.tr(
                         "notify.engine_failed_no_whisper", error=str(e)))
 
-    # -- GigaAM checkpoint (card-400) ---------------------------------------
+    # -- GigaAM checkpoint --------------------------------------------------
     def set_gigaam_model(self, name: str) -> None:
         """GigaAM checkpoint choice from settings; the load runs in background.
 
@@ -555,7 +554,7 @@ class SettingsOps(ServiceHost):
         """One checkpoint swap through the engine slot; failure keeps the old.
 
         The slot builds the new checkpoint from a copy of the config, then
-        releases the weights of the one it replaces (card-435), so the
+        releases the weights of the one it replaces, so the
         API, the settings and dictation keep naming a single loaded model.
         ``reload_model`` is no longer the switch path here: it writes cfg
         in place and answers with the old object on failure. The config
@@ -573,8 +572,8 @@ class SettingsOps(ServiceHost):
             return
         if not model_files.weights_ready(name, config.MODELS_DIR):
             # Settings never fetch a checkpoint in disguise: the download
-            # button of the language-model list is the one visible path
-            # (card-433), so an absent checkpoint refuses with its name.
+            # button of the language-model list is the one visible path,
+            # so an absent checkpoint refuses with its name.
             self._publish_model_manager("switch", name, False,
                                         "absent_switch")
             if self.tray:
@@ -632,8 +631,8 @@ class SettingsOps(ServiceHost):
                 asr_mod._resolve_model(new_name, self.log)
             except Exception as e:
                 self.log.exception("Model download failed: %s", e)
-                # A first-time download that never finished keeps the wording
-                # card-408 ships; a broken local folder is a load failure, not
+                # A first-time download that never finished keeps the
+                # download-error wording; a broken local folder is a load failure, not
                 # a download one.
                 reason = ("notify.model_download_failed"
                           if isinstance(e, asr_mod.ModelDownloadError)
@@ -661,8 +660,8 @@ class SettingsOps(ServiceHost):
             if not keep_old:
                 from config import MODELS_DIR
                 # A user model folder is never a deletion target: the switch
-                # forgets the old model, it does not touch the person's files
-                # (card-264). Only a downloaded copy under MODELS_DIR goes.
+                # forgets the old model, it does not touch the person's files.
+                # Only a downloaded copy under MODELS_DIR goes.
                 target = model_folders.removal_target(old, MODELS_DIR)
                 if target is None:
                     progress["local_note"] = old
@@ -689,7 +688,7 @@ class SettingsOps(ServiceHost):
             progress.update(phase="error",
                             detail=errors.text(self.cfg, "model", e))
 
-    # -- the language-model list (card-433) -----------------------------------
+    # -- the language-model list --------------------------------------------
     def _publish_model_manager(self, op: str, name: str, ok: bool,
                                code: str = "", detail: str = "",
                                **extra: Any) -> None:
@@ -700,7 +699,7 @@ class SettingsOps(ServiceHost):
         service host without a window simply has nothing to inform. A slot
         refusal adds its own fields (``engine``, ``reason``, ``occupant``,
         ``advice``), so the window names what to remove instead of showing
-        the store's English text (card-457).
+        the store's English text.
         """
         live = getattr(self, "live", None)
         if live is None:
@@ -765,7 +764,7 @@ class SettingsOps(ServiceHost):
                 if isinstance(exc, model_store.SlotTaken):
                     # The window refuses by name, not by the store's English
                     # text: which engine's slot is taken and what occupies it
-                    # are the facts it localizes (card-457).
+                    # are the facts it localizes.
                     progress.update(phase="error", name=model_id,
                                     code=exc.code, engine=exc.engine,
                                     reason=exc.reason, occupant=exc.occupant,
@@ -790,7 +789,7 @@ class SettingsOps(ServiceHost):
             self._model_cancel = None
 
     def _adopt_downloaded_model(self, entry: Any) -> None:
-        """Write a fetched model into its engine's config value (card-457).
+        """Write a fetched model into its engine's config value.
 
         The list's choice is the engine's model from then on: one model per
         engine lives on disk, so a fetch happens only when that engine has
@@ -834,7 +833,7 @@ class SettingsOps(ServiceHost):
         untouched), one with no files at all is ``ModelNotOnDisk``. The
         other engine's model is removable even while the first one dictates;
         its config value is cleared once its files go, so the pair stays
-        consistent and the API stops promising the deleted engine (card-457).
+        consistent and the API stops promising the deleted engine.
         A success reports the bytes freed under MODELS_DIR; a user CT2 folder
         is never a row of this list.
         """

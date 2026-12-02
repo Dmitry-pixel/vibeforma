@@ -32,7 +32,7 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.20** brings GigaAM up to its full feature set: word-level timestamps in dictation and files, native streaming from memory with no temporary WAVs, and VAD plus batching with a clip range in file jobs. Silence no longer reaches the model, and repeated loops collapse. See [What's new](#whats-new-in-0520).
+> **VibeForma 0.5.21** cleans all internal process references and measurement dates out of the codebase and adds an automated pre-release and test-suite cleanliness gate. See [What's new](#whats-new-in-0521).
 
 ## What is VibeForma
 
@@ -58,16 +58,16 @@ The same app transcribes audio and video files, including whole folders, on the 
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
 
+## What's new in 0.5.21
+
+- **Clean codebase and pre-release gate.** Removed internal task-tracker references and measurement dates from source comments and docstrings across the app, tools, installer, and tests. Added `tools/check_code_cleanliness.py` (`--check` / `--fix`), integrated it into `tools/build_release.py`, and enforced it in `tests/test_code_cleanliness.py`.
+
 ## What's new in 0.5.20
 
 - **Word-level timestamps on GigaAM.** Dictation and file jobs now ask GigaAM for word timestamps, and their times stay absolute across 30-second windows. SRT and VTT cues follow sentences built from GigaAM words instead of window edges.
 - **GigaAM streams from memory, without temporary WAVs.** Live previews go through the native `GigaAMStreaming` over deltas of a sliding 10-second snapshot; a gap, a language or model change, the final pass and unload reset it, and a failed stream falls back to the previous windowed decode with one warning. Audio stays a tensor in memory, so no `.wav` is written for a window.
 - **VAD and batching in GigaAM file jobs.** Speech intervals (the vendored VAD when `vad.ckpt` is present, Silero otherwise) are padded, trimmed to a minimum and batched up to eight windows; `clip_timestamps` selects a range. A GigaAM job no longer marks `word_timestamps` or `clip_timestamps` unavailable — only `prompt` stays unavailable.
 - **Silence and repeats in dictation.** VAD cuts silence before decode, and an empty slice never calls the model. A repeat filter collapses one n-gram (1–8 words) repeated three or more times, drops a window exactly equal to the previous one, and logs the fact in debug. System audio inherits both.
-
-## What's new in 0.5.19
-
-- **A release-pinned `install.ps1`.** Every release now carries the zip and `install.ps1` with its SHA-256 in `SHA256SUMS`; the quick-start and update commands pull `releases/latest/download/install.ps1` instead of the `main` branch.
 
 The full history is in [CHANGELOG.md](CHANGELOG.md) and on the [site](https://vibeforma.pro/changelog/).
 

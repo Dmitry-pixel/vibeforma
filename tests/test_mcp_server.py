@@ -410,7 +410,7 @@ def test_transcribe_offers_no_arguments_the_service_ignores(service):
     assert not {"force", "out"} & set(properties)
 
 
-# -- card-354 audit regression: F48 ---------------------------------------
+# -- regression: /jobs on missing file -------------------------------------
 
 
 def test_word_timestamps_coerces_like_the_http_api(service, monkeypatch):

@@ -75,13 +75,13 @@ DICTATION_BEAM_SIZE = 5
 DICTATION_TEMPERATURES = (0.0, 0.2)
 PARTIAL_BEAM_SIZE = 1
 PARTIAL_TEMPERATURE = 0.0
-# The draft's wider pass (card-247): the same take, the same model, a wider
+# The draft's wider pass: the same take, the same model, a wider
 # beam and one temperature. No fallback ladder: the retry is the best search
 # at the confident setting, not another walk down the ten temperatures the
 # final dictation pass uses.
 RETRANSCRIBE_BEAM_SIZE = 10
 RETRANSCRIBE_TEMPERATURE = 0.0
-# Quality presets of the final dictation pass (card-265): normal is the
+# Quality presets of the final dictation pass: normal is the
 # shipped behavior, accurate reuses the draft retry's wider search, fast
 # reuses the live partial's greedy search (no fallback ladder). The preset is
 # the only source of this pass's beam and temperature: the settings window
@@ -92,7 +92,7 @@ QUALITY_PRESET_PARAMS = {
     "fast": (PARTIAL_BEAM_SIZE, PARTIAL_TEMPERATURE),
 }
 # Language hint (F12): recognition always uses the pinned language and never
-# switches (card-118); the hint only tells the person the take sounded like
+# switches; the hint only tells the person the take sounded like
 # another one. It needs both readings at once: the pinned language below the
 # floor and the best other language at or above the lead. A confident take
 # never hints, and a spread-out distribution never does either.
@@ -271,8 +271,7 @@ class ModelDownloadError(Exception):
 
     Raised by ``_resolve_model`` when the first-time download leaves no usable
     model behind. The load path tells this apart from a weights error: the
-    person sees a download cause and a second try, not a broken model
-    (card-408).
+    person sees a download cause and a second try, not a broken model.
     """
 
     def __init__(self, model: str, reason: str) -> None:
@@ -285,7 +284,7 @@ class ModelSlotTaken(ModelDownloadError):
 
     The store's ``SlotTaken`` carries the machine code and reason; this class
     keeps them, so the service words a full disk as a slot refusal, not as a
-    network failure (card-455).
+    network failure.
     """
 
     code = "slot_taken"
@@ -594,7 +593,7 @@ def _resolve_model(name, log):
     and moves into ``models/<name>`` only after it validates: an interrupted
     one leaves nothing the next start could mistake for a model, and its
     failure is a ``ModelDownloadError`` naming the model. The fresh download
-    first asks the store's slots (card-455): a full pair refuses with
+    first asks the store's slots: a full pair refuses with
     ``ModelSlotTaken`` before a byte, the shared cache and a usable local
     folder never refuse.
     """
@@ -857,7 +856,7 @@ class ASR:
         # The last final take's language reading: what the audio sounded
         # like, never what recognition used. A partial never touches it.
         self.last_language_hint: dict[str, Any] | None = None
-        # The last final dictation pass's stage readings (card-320): the take
+        # The last final dictation pass's stage readings: the take
         # timeline reads them right after the call, and a partial never
         # touches them. ``first_segment_at`` is a monotonic stamp, 0 when the
         # pass produced no segment at all.
@@ -1244,7 +1243,7 @@ class ASR:
         the service sees it. A partial keeps the raw preview.
 
         The final pass records its stage readings on ``last_timings`` for the
-        take timeline (card-320): the wait for the model lock, the engine's
+        take timeline: the wait for the model lock, the engine's
         work up to the language pass, the language pass itself and the stamp
         of the first segment. A partial writes none of them.
         """
@@ -1306,7 +1305,7 @@ class ASR:
     def retranscribe(self, audio: np.ndarray) -> str:
         """Read one take again with a wider search: beam 10, temperature 0.
 
-        The draft's retry pass (card-247): the model is already loaded, so
+        The draft's retry pass: the model is already loaded, so
         the take is one locked call on the live engine — no second model, no
         download, no model switch. A single temperature means no fallback
         ladder: the reading is the best beam search at the confident setting.
@@ -1697,7 +1696,7 @@ class ASR:
 
         Same work as ``reload_model``, except that the reason is not
         swallowed: the settings path tells a download that never finished
-        (``ModelDownloadError``, card-408) from weights that would not load,
+        (``ModelDownloadError``) from weights that would not load,
         and names the right cause to the person.
         """
         with self._lock:

@@ -1,6 +1,6 @@
 """The GigaAM dictation engine over a stand-in package module.
 
-The package is vendored under app/ (card-398), but torch is not in this venv
+The package is vendored under app/, but torch is not in this venv
 and none may be installed: every test that loads substitutes
 sys.modules["gigaam"] and sys.modules["gigaam.model"], and only the tests
 that read the memory slot also substitute torch. The pure decode tests hand
@@ -150,7 +150,7 @@ def test_load_uses_cpu_and_disables_fp16(monkeypatch, tmp_path):
     assert kwargs["device"] == "cpu"
     assert kwargs["fp16_encoder"] is False
     # A first download goes into a staging folder beside the model folder and
-    # moves into ``gigaam`` once the load returned (card-408).
+    # moves into ``gigaam`` once the load returned.
     assert os.path.dirname(kwargs["download_root"]) == str(tmp_path)
     assert os.path.basename(kwargs["download_root"]).startswith("gigaam-")
     assert eng.model is created[0]
@@ -188,7 +188,7 @@ def test_load_on_a_cpu_machine_never_asks_for_cuda(monkeypatch, tmp_path):
 
 def test_load_on_the_cpu_caps_torch_threads(monkeypatch, tmp_path):
     # A short take's windows leave a half-core-count pool synchronizing more
-    # than computing; the cap is set before the model is built (card-429).
+    # than computing; the cap is set before the model is built.
     monkeypatch.setattr(asr_gigaam, "MODELS_DIR", str(tmp_path))
     torch = types.ModuleType("torch")
     threads, interop = [], []
@@ -360,7 +360,7 @@ def test_an_unloaded_engine_is_refused_with_a_named_error():
         eng.transcribe(_audio())
 
 
-# -- VAD: silence cutting and the repeat filter (card-464) -----------------
+# -- VAD: silence cutting and the repeat filter ----------------------------
 
 def test_vad_intervals_trim_the_take_before_the_model(monkeypatch):
     _fake_torch(monkeypatch)
@@ -410,7 +410,7 @@ def test_the_loop_filter_folds_only_a_whole_repeated_ngram():
     assert eng._collapse_loops("yes yes no") == "yes yes no"
 
 
-# -- native streaming of a live preview (card-464) -------------------------
+# -- native streaming of a live preview ------------------------------------
 
 class _Streaming:
     instances = []
@@ -520,7 +520,7 @@ def test_streaming_text_is_bounded_to_a_short_tail(monkeypatch):
     assert len(text) <= asr_gigaam.STREAM_TAIL_CHARS
 
 
-# -- batched file inference (card-464) -------------------------------------
+# -- batched file inference ------------------------------------------------
 
 def test_transcribe_batch_uses_one_forward_and_returns_words(monkeypatch):
     _fake_torch(monkeypatch)
@@ -613,7 +613,7 @@ def test_partial_leaves_them_alone():
 
 def test_a_partial_yields_while_the_model_is_busy():
     # The preview is the HUD's luxury; a final is the take the person waits
-    # for. A busy model drops the preview instead of queueing it (card-429).
+    # for. A busy model drops the preview instead of queueing it.
     eng = _engine()
     model = _Model(_two_heads("final take"))
     eng.model = model
@@ -676,7 +676,7 @@ def test_model_name_names_the_head():
     assert eng.model_name == "gigaam/v4_rnnt"
 
 
-# -- the third checkpoint and its own language set (card-431) --------------
+# -- the third checkpoint and its own language set -------------------------
 
 def test_multilingual_checkpoint_is_in_the_catalog():
     assert "multilingual_v2_rnnt" in asr_gigaam.MODELS

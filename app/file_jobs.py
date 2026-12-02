@@ -50,16 +50,15 @@ class NoMediaFiles(ValueError):
 
 # The named file-mode refusals. The reason string is an address, not prose:
 # Service.file_mode_refusal() answers with it, the tray and the CLI channel
-# spell it out, /jobs serves it (card-450), and card-437 is the one that
-# clears it for a GigaAM checkpoint (card-449).
+# spell it out, /jobs serves it, and a GigaAM checkpoint on disk clears it.
 WHISPER_NOT_INSTALLED = "whisper_not_installed"
 
 
 class FileModeUnavailable(Exception):
     """File mode cannot run here; ``reason`` is the named cause.
 
-    A file needs a file engine: Whisper, or a GigaAM checkpoint on disk
-    (card-437). An install with neither never gets a queue that could only
+    A file needs a file engine: Whisper, or a GigaAM checkpoint on disk.
+    An install with neither never gets a queue that could only
     fail: the reason travels with the refusal instead.
     """
 
@@ -308,7 +307,7 @@ class FileJob:
     id: str
     source: str
     language: str = ""
-    engine: str = ""         # what runs it (card-437): whisper or gigaam
+    engine: str = ""         # what runs it: whisper or gigaam
     model: str = ""          # what the caller asked for (status only)
     engine_model: str = ""   # what actually ran; metadata reports this
     formats: list[str] = field(default_factory=list)
@@ -321,7 +320,7 @@ class FileJob:
     prompt: str = ""
     word_timestamps: bool | None = None
     clip_timestamps: str = ""
-    # What the engine could not honor, by name (card-437): an honest job
+    # What the engine could not honor, by name: an honest job
     # says so instead of pretending the option ran.
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
@@ -371,7 +370,7 @@ class FileJobs:
                  on_event: Any = None, on_batch_event: Any = None,
                  clock: Any = None) -> None:
         self.cfg = cfg
-        # The holder's seam (card-435, card-437): the queue keeps no engine.
+        # The holder's seam: the queue keeps no engine.
         # One job names its engine and model, takes the slot's object when it
         # starts and runs on it to the end, so a switch never leaves a job on
         # a foreign checkpoint and different jobs may run on different
@@ -398,7 +397,7 @@ class FileJobs:
                        model: str) -> tuple[str, str, str]:
         """The job's engine, requested model and engine-model line.
 
-        The default is the config's engine and its active model (card-437);
+        The default is the config's engine and its active model;
         one job runs one engine. Whisper keeps the old rule: ``check_model``
         accepts the installed model's aliases only and never switches it. A
         GigaAM id is the catalog's or nothing: the queue refuses an unknown
@@ -436,7 +435,7 @@ class FileJobs:
         ``file_roots`` restriction does not apply. Every agent-named path
         goes through ``resolve_source``.
 
-        ``engine`` and ``model`` name what runs the job (card-437); empty
+        ``engine`` and ``model`` name what runs the job; empty
         is the config's engine and its active model.
 
         ``prompt``, ``word_timestamps`` and ``clip_timestamps`` are the
@@ -506,7 +505,7 @@ class FileJobs:
         a bad file becomes its own error job, and the rest of the batch goes
         on. No second worker is created — the children are ordinary queue
         entries, so the FIFO and the one-running rule hold unchanged. One
-        folder pass names one engine and model (card-437): the children are
+        folder pass names one engine and model: the children are
         the same file jobs the single entrance makes.
         """
         names = [str(f).lower() for f in (formats or ["srt"])]
@@ -947,7 +946,7 @@ class FileJobs:
                 and job.prompt):
             # GigaAM honors word timestamps and clip ranges; only the initial
             # prompt has no counterpart, and the job says so by name rather
-            # than pretending the option ran (card-464).
+            # than pretending the option ran.
             job.warnings.append("prompt_unavailable")
         try:
             limit = float(self.cfg.get("file_max_s") or 0.0)

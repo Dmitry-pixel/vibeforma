@@ -167,7 +167,7 @@ def _dictionary_host(root, cfg):
 
 
 def _record_host(root, cfg, devices):
-    """The record tab alone: the input device moved there (card-407)."""
+    """The record tab alone: the input device lives there."""
     import types
     i18n, settings_window = _lazy_modules()
     tk = pytest.importorskip("tkinter")
@@ -352,7 +352,7 @@ def test_the_model_tab_builds_live_with_two_pickers(tk_root, tmp_path,
     """The whole Model tab builds on a live root and draws both pickers.
 
     A regression check that the two per-engine dropdowns are wired into the
-    tab without breaking the build (card-457): every engine has one picker
+    tab without breaking the build: every engine has one picker
     over its catalog with a size, the leftover list stands beside them, and
     the active-model blocks still exist.
     """
@@ -383,7 +383,7 @@ def test_the_model_tab_builds_live_with_two_pickers(tk_root, tmp_path,
         _clear_root(tk_root)
 
 
-# -- the Whisper state line without a model (card-451) -----------------------
+# -- the Whisper state line without a model ----------------------------------
 def test_the_whisper_state_line_names_the_missing_choice():
     """The active-model block has one state line; on an empty model it must
     name the missing choice instead of reading a disk state for no model."""

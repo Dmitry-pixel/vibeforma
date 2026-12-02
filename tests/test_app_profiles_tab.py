@@ -1,4 +1,4 @@
-"""The by-app profiles section of the Dictionary tab (card-252).
+"""The by-app profiles section of the Dictionary tab.
 
 A profile is built in the settings window: a target (process and/or window
 fragment), its own terms and snippets. Save writes the list to

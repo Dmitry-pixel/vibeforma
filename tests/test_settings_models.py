@@ -1,6 +1,6 @@
-"""The language-model surface of the Model tab (card-433, card-457).
+"""The language-model surface of the Model tab.
 
-Two dropdowns, one per engine, over the installer's own store (card-432):
+Two dropdowns, one per engine, over the installer's own store:
 each lists the engine's catalog with sizes and marks the single model that
 lies on disk and goes into dictation. Picking an absent model at a free slot
 downloads it; a full slot refuses by name. The model of the other engine is
@@ -232,7 +232,7 @@ def test_a_users_own_folder_is_never_a_row_or_a_target(tmp_path, monkeypatch):
     host, _ops = _ops_host(_cfg(), tmp_path / "models", monkeypatch)
 
     assert host.delete_model(str(folder))["code"] == "UnknownModel"
-    assert folder.is_dir()                    # card-264: never a target
+    assert folder.is_dir()                    # never a target
 
 
 def test_a_model_on_disk_answers_already_without_waking_a_loader(
@@ -587,7 +587,7 @@ def _gigaam_ops(cfg_over, root, monkeypatch):
     host.asr = object()
     host.dictation_asr = engine
     host.tr = lambda key, **kw: i18n.t(host.cfg, key, **kw)
-    # The checkpoint switch runs through the shared engine slot (card-435):
+    # The checkpoint switch runs through the shared engine slot:
     # this host answers the protocol with its one engine, loading on demand.
     host.engine_slot = {}
     host._engine_slot_model = {}
@@ -1136,7 +1136,7 @@ def test_the_manager_reuses_the_shipped_name_keys():
         assert en.get(f"models.desc.{model_id}"), model_id
     for checkpoint in ("v4_rnnt", "v4_ctc", "multilingual_v2_rnnt"):
         assert en.get(f"gigaam.model.{checkpoint}"), checkpoint
-    # card-433: no per-model name keys were introduced.
+    # No per-model name keys were introduced.
     assert "model.large-v3" not in en
     assert "model.medium" not in en
     assert "model.small" not in en

@@ -112,7 +112,7 @@ def test_progress_ramp_controls_the_start():
         == hud.progress_percent(0.2)
 
 
-# -- speech indicator from live["vad"] (card-383, audit card-354 F6) -------
+# -- speech indicator from live["vad"] -------------------------------------
 def test_vad_indicator_lights_at_the_threshold_and_goes_out_below():
     assert hud.VAD_SPEECH_P == 0.5
     assert hud.vad_indicator({"vad": 0.0})["lit"] is False

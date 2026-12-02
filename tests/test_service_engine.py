@@ -1,11 +1,11 @@
-"""The engine choice on the live service (card-385).
+"""The engine choice on the live service.
 
 Whisper stays on self.asr for files, the HTTP API and the model manager;
 dictation follows self.dictation_asr. A switch that cannot load returns the
 person to Whisper with a named reason - it never leaves the service loading,
 never edits the config and never reaches the network.
 
-The gigaam package is vendored under app/ (card-398) and torch is absent
+The gigaam package is vendored under app/ and torch is absent
 from this venv: the availability check is either the real one (the package
 is found, torch is the missing requirement) or a monkeypatched one, never
 installed.
@@ -259,7 +259,7 @@ def test_set_language_allows_ru_and_en(_no_save):
     assert svc.cfg["language"] == "en"
 
 
-# -- the configured checkpoint widens the set (card-431) -------------------
+# -- the configured checkpoint widens the set ------------------------------
 
 def test_set_language_accepts_a_multilingual_tag(_no_save):
     svc = _service(engine="gigaam", gigaam_model="multilingual_v2_rnnt")
@@ -288,7 +288,7 @@ def test_set_engine_accepts_a_multilingual_language(monkeypatch):
     assert svc.cfg["engine"] == "gigaam"
 
 
-# -- engine slots: one model per engine in memory (card-435) ----------------
+# -- engine slots: one model per engine in memory ---------------------------
 
 class SlotEngine:
     """An engine double that answers the slot's load and release calls."""
@@ -353,7 +353,7 @@ def test_slot_per_model_dictation_reloads_the_config_model(monkeypatch):
     dictation = svc.acquire("gigaam", "v4_rnnt")
     svc.dictation_asr = dictation
 
-    # An API request moves the slot to another checkpoint (card-435)...
+    # An API request moves the slot to another checkpoint...
     svc.acquire("gigaam", "v4_ctc")
     assert dictation.unloaded is True
     assert svc.dictation_asr is None            # it names the model it lost
@@ -377,7 +377,7 @@ def test_slot_per_model_build_shields_the_shared_config(monkeypatch):
     monkeypatch.setattr(engine_catalog, "create", create)
 
     engine = svc.acquire("gigaam", "multilingual_v2_rnnt")
-    # GigaAMEngine.reload_model writes its own cfg: it is a copy (card-435),
+    # GigaAMEngine.reload_model writes its own cfg: it is a copy,
     # so a request's model choice never rewrites the person's setting.
     engine.cfg["gigaam_model"] = "written-in-place"
 
@@ -417,7 +417,7 @@ def test_slot_per_model_settings_switch_goes_through_the_slot(monkeypatch):
     assert svc.slot_model("gigaam") == "v4_rnnt"
 
 
-# -- the holders of the file mode (card-435, the queue's seam) ---------------
+# -- the holders of the file mode (the queue's seam) -------------------------
 
 class HolderEngine:
     """A Whisper double with ``asr.ASR``'s shape: no unload, so a release is
@@ -510,7 +510,7 @@ def test_slot_per_model_config_model_returns_to_the_holder(monkeypatch):
 
 def test_slot_per_model_file_queue_takes_its_engine_per_job(monkeypatch, tmp_path):
     """The queue holds no engine: every job asks the slot, and a job already
-    running finishes on the engine it took (card-435)."""
+    running finishes on the engine it took."""
     import file_jobs
 
     svc, built = _holder_service(monkeypatch)
@@ -623,7 +623,7 @@ def test_slot_per_model_settings_switch_moves_the_slot_record(monkeypatch):
 
 def test_slot_per_model_settings_switch_after_a_foreign_choice(monkeypatch):
     """The person's switch brings the config model back through the slot first,
-    then records what it loaded (card-435)."""
+    then records what it loaded."""
     svc, built = _holder_service(monkeypatch)
     svc.state = "idle"
 
@@ -657,7 +657,7 @@ def test_slot_per_model_settings_switch_after_a_foreign_choice(monkeypatch):
 
 
 # -- a GigaAM-only install: no Whisper is built, loaded or looked for --------
-# (card-449): config engine=gigaam with an empty model is a legal state. The
+# Config engine=gigaam with an empty model is a legal state. The
 # service starts on the loaded checkpoint, dictation keeps its pieces, and the
 # file mode answers a named refusal instead of pretending a model is coming.
 
@@ -732,7 +732,7 @@ def _inline_threads(monkeypatch, module):
     class InlineThread:
         """Runs its target in place, except the forever worker loop.
 
-        The file queue's ``_loop`` never ends (card-437 builds the queue on
+        The file queue's ``_loop`` never ends (the queue is built on
         this startup); inlined it would keep the caller from returning, so
         that one worker stays a real daemon thread.
         """
@@ -796,8 +796,8 @@ def test_gigaam_only_startup_journal_names_no_whisper(monkeypatch):
     for needle in ("Whisper", "Warm-up", "Downloading model", "model.bin",
                    "Using model folder", "Model loaded"):
         assert needle not in journal
-    # Card-437: a loaded GigaAM checkpoint opens the file mode, so the
-    # refusal line card-449 wrote on this startup is no longer there.
+    # A loaded GigaAM checkpoint opens the file mode, so the
+    # refusal line written on a Whisper-less startup is no longer there.
     assert "File mode unavailable" not in journal
     assert svc.file_jobs is not None
     assert svc.asr is None
@@ -842,7 +842,7 @@ def test_gigaam_only_load_failure_is_named_without_a_whisper_fallback(
 
 
 def test_gigaam_only_file_mode_opens_on_the_loaded_checkpoint(monkeypatch):
-    """Card-437 lifts card-449's refusal: the loaded checkpoint takes files."""
+    """A loaded checkpoint lifts the refusal and takes files."""
     import gigaam_files
     import model_files
     monkeypatch.setattr(model_files, "weights_ready", lambda *_a, **_k: True)
@@ -876,7 +876,7 @@ def test_file_mode_refuses_only_without_any_file_engine(monkeypatch):
 
 
 def test_file_gigaam_adapter_leaves_with_the_released_engine(monkeypatch):
-    """The card-437 adapter cache never outlives the slot's engine."""
+    """The file adapter cache never outlives the slot's engine."""
     import gigaam_files
     import model_files
     monkeypatch.setattr(model_files, "weights_ready", lambda *_a, **_k: True)
@@ -915,7 +915,7 @@ def test_gigaam_only_chunk_take_survives_the_piece_boundaries(monkeypatch):
 def test_gigaam_only_voice_model_switch_is_not_silently_dropped(monkeypatch):
     # The old gate read the Whisper holder, so a spoken model switch died
     # without a word; now the switch is refused before any load and names
-    # the reason card-451 ships, without a config save or a download.
+    # the named refusal reason, without a config save or a download.
     svc, _built = _gigaam_only_service(monkeypatch)
     svc._load_without_whisper()
     svc.tray = FakeTray()
@@ -930,7 +930,7 @@ def test_gigaam_only_voice_model_switch_is_not_silently_dropped(monkeypatch):
     assert svc.tray.messages == [svc.tr("model.whisper_not_installed")]
 
 
-# -- history retranscription on a GigaAM-only install (card-453) --------------
+# -- history retranscription on a GigaAM-only install ------------------------
 # The saved take is re-read by the active dictation engine; no temporary
 # Whisper is built or looked for. A named Whisper model is a refusal, and an
 # install with Whisper keeps the temporary engine and its release.

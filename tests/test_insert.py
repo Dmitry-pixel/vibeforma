@@ -260,7 +260,7 @@ def test_history_exclusion_can_be_disabled(monkeypatch):
     assert calls == []
 
 
-# -- the held combo (measured 2026-11-26) ----------------------------------
+# -- the held combo --------------------------------------------------------
 
 def test_paste_waits_until_the_combo_is_released(monkeypatch):
     """A held Ctrl+Alt turns Shift+Insert into a shortcut no app pastes."""

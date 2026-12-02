@@ -1,4 +1,4 @@
-"""The shared model store (card-432): state, already, stream, cancel, delete.
+"""The shared model store: state, already, stream, cancel, delete.
 
 No network: the GigaAM stream is a stand-in urlopen serving bytes, the
 Whisper fetch is a counting runner. The tmp HF cache stands for the shared
@@ -104,7 +104,7 @@ def test_whisper_without_a_runner_fails_cleanly(tmp_path, hf_cache):
         model_store.download(large, str(tmp_path / "models"))
 
 
-# -- the slots: one per engine, two on disk (card-455) -----------------------
+# -- the slots: one per engine, two on disk ----------------------------------
 
 def put_gigaam(root, model_id="v4_rnnt"):
     folder = model_files.gigaam_root(root)
@@ -280,7 +280,7 @@ def test_cancel_removes_the_staging_keeps_the_other_model(tmp_path, hf_cache,
     v4 = model_catalog.by_id("v4_rnnt")
     root = str(tmp_path / "models")
     # another engine's model stays whole while a cancelled fetch is dropped;
-    # the GigaAM slot itself is free, so the fetch starts (card-455)
+    # the GigaAM slot itself is free, so the fetch starts
     kept = put_whisper(root, "small")
     cancel = threading.Event()
     ticks = {"n": 0}
@@ -338,7 +338,7 @@ def test_multilingual_size_is_the_recorded_one():
 
 
 def test_language_models_mirror_the_engine_tables():
-    """One list for both engines; the surfaces it must match (card-432 §1)."""
+    """One list for both engines; the surfaces it must match."""
     import asr_gigaam
     import engine_catalog
 

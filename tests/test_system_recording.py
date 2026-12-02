@@ -246,8 +246,8 @@ def test_the_writer_queue_is_bounded_and_drops_instead_of_growing(tmp_path):
 def test_push_after_close_is_counted_as_a_dropped_block(tmp_path):
     """A capture thread that outlived stop's bounded join can hand a block to a
     writer that close() has already sealed. That block reaches no file, so
-    push() must refuse it and count it, never return a silent True (card-354
-    F2); Recorder's close then reports it through dropped_blocks."""
+    push() must refuse it and count it, never return a silent True;
+    Recorder's close then reports it through dropped_blocks."""
     writer = system_recording.start_take(
         {"system_recordings_dir": str(tmp_path)})
     assert writer.close() is True
