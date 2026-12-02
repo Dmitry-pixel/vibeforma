@@ -26,6 +26,14 @@ _DWMWA_WINDOW_CORNER_PREFERENCE = 33
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 _DWMWCP_ROUND = 2
 _GA_ROOT = 2
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
 
 
 # ponytail: Tk's own DPI reading, one factor per widget; ceiling: base monitor
@@ -181,3 +189,37 @@ def brand_icon(win) -> bool:
             win.iconphoto(False, photo)
             applied = True
     return applied
+
+
+def _set_ex_style(win, add_bits: int, clear_bits: int) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        hwnd = _hwnd(win)
+        get_long = (
+            getattr(_user32, "GetWindowLongPtrW", None)
+            or _user32.GetWindowLongW)
+        set_long = (
+            getattr(_user32, "SetWindowLongPtrW", None)
+            or _user32.SetWindowLongW)
+        style = int(get_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE))
+        new_style = (style | add_bits) & ~clear_bits
+        if new_style != style:
+            set_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE, new_style)
+            _user32.SetWindowPos(
+                ctypes.c_void_p(hwnd), None, 0, 0, 0, 0,
+                _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOZORDER
+                | _SWP_NOACTIVATE | _SWP_FRAMECHANGED)
+        return True
+    except (AttributeError, OSError, ctypes.ArgumentError, ValueError):
+        return False
+
+
+def hide_from_taskbar(win) -> bool:
+    """Keep a floating window out of the Windows taskbar (WS_EX_TOOLWINDOW)."""
+    return _set_ex_style(win, _WS_EX_TOOLWINDOW, _WS_EX_APPWINDOW)
+
+
+def show_in_taskbar(win) -> bool:
+    """Ensure a Toplevel window appears in the Windows taskbar (WS_EX_APPWINDOW)."""
+    return _set_ex_style(win, _WS_EX_APPWINDOW, _WS_EX_TOOLWINDOW)

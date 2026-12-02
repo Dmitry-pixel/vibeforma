@@ -90,6 +90,55 @@ def test_set_app_id_windows(monkeypatch):
 
 
 def test_windows_wire_brand_icon():
-    for rel in ("settings_window.py", "hud.py", "onboarding.py", "doctor.py", "dictlearn.py"):
+    for rel in ("settings_window.py", "onboarding.py", "doctor.py", "dictlearn.py"):
         text = (APP_DIR / rel).read_text(encoding="utf-8")
         assert "winfx.brand_icon(" in text, f"{rel} missing winfx.brand_icon"
+    settings_text = (APP_DIR / "settings_window.py").read_text(encoding="utf-8")
+    assert "winfx.show_in_taskbar(" in settings_text
+    hud_text = (APP_DIR / "hud.py").read_text(encoding="utf-8")
+    assert "winfx.brand_icon(" not in hud_text
+    assert "winfx.hide_from_taskbar(" in hud_text
+
+
+def test_taskbar_helpers_non_windows(monkeypatch):
+    import winfx
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert winfx.hide_from_taskbar(object()) is False
+    assert winfx.show_in_taskbar(object()) is False
+
+
+def test_taskbar_helpers_toggle_ex_style(monkeypatch):
+    import winfx
+
+    calls: list[tuple[str, int]] = []
+    current_style = {"val": winfx._WS_EX_APPWINDOW}
+
+    def fake_get_long(_hwnd, _idx):
+        return current_style["val"]
+
+    def fake_set_long(_hwnd, _idx, new_style):
+        current_style["val"] = int(new_style)
+        calls.append(("set_long", int(new_style)))
+        return 0
+
+    def fake_set_pos(_hwnd, _after, _x, _y, _cx, _cy, flags):
+        calls.append(("set_pos", int(flags)))
+        return 1
+
+    fake_user32 = types.SimpleNamespace(
+        GetWindowLongPtrW=fake_get_long,
+        SetWindowLongPtrW=fake_set_long,
+        SetWindowPos=fake_set_pos,
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(winfx, "_hwnd", lambda _win: 12345)
+    monkeypatch.setattr(winfx, "_user32", fake_user32, raising=False)
+
+    assert winfx.hide_from_taskbar(object()) is True
+    assert current_style["val"] & winfx._WS_EX_TOOLWINDOW
+    assert not (current_style["val"] & winfx._WS_EX_APPWINDOW)
+
+    assert winfx.show_in_taskbar(object()) is True
+    assert current_style["val"] & winfx._WS_EX_APPWINDOW
+    assert not (current_style["val"] & winfx._WS_EX_TOOLWINDOW)

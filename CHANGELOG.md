@@ -1,3 +1,13 @@
+## 0.5.23 — 2026-12-02
+
+### Fixed
+- **Taskbar icon shown only for Settings.** Added `winfx.hide_from_taskbar()`
+  (`WS_EX_TOOLWINDOW`) on the floating HUD root and subtitle overlay and
+  removed `brand_icon()` from the HUD root, while keeping `winfx.brand_icon()`
+  and `winfx.show_in_taskbar()` (`WS_EX_APPWINDOW`) on the Settings window so
+  the taskbar icon appears only while Settings is open and disappears when it
+  closes.
+
 ## 0.5.22 — 2026-12-02
 
 ### Fixed
