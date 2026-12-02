@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import sys
 import zipfile
 
@@ -219,9 +220,14 @@ def build(version, files, out_dir):
         for rel in files:
             archive.write(os.path.join(ROOT, rel), arc_prefix + rel)
     digest = sha256_file(zip_path)
+    ps1_src = os.path.join(ROOT, "install.ps1")
+    ps1_dst = os.path.join(out_dir, "install.ps1")
+    shutil.copy2(ps1_src, ps1_dst)
+    ps1_digest = sha256_file(ps1_dst)
     sums_path = os.path.join(out_dir, "SHA256SUMS")
     with open(sums_path, "w", encoding="ascii", newline="\n") as f:
         f.write(f"{digest}  {zip_name}\n")
+        f.write(f"{ps1_digest}  install.ps1\n")
     return zip_path, sums_path, digest
 
 

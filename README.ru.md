@@ -78,7 +78,7 @@ VibeForma — локальное приложение голосовой дик�
 Windows 10/11 x64, Python 3.10+ в `PATH`. Одна команда в PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex
+irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex
 ```
 
 Она находит Python, скачивает последний релиз, ставит всё в `%LOCALAPPDATA%\VibeForma` (своё окружение `.venv`, зависимости, модель распознавания, ярлыки и запись в «Параметры → Приложения») и запускает сервис. Нажмите `Ctrl+Alt+Space` в любом приложении и говорите.
@@ -90,7 +90,7 @@ irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | 
 Параметры передаются после блока скрипта:
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Model large-v3 -NoRun"
+iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Model large-v3 -NoRun"
 ```
 
 - `-Model <имя>` — активная модель Whisper вместо окна выбора
@@ -99,7 +99,7 @@ iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/ins
 - `-DryRun` — показать план и ничего не менять
 - `-NoRun` — не запускать сервис в конце
 
-Из `cmd.exe`: `powershell -c "irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex"`
+Из `cmd.exe`: `powershell -c "irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex"`
 
 Bootstrap ставит только выпущенные сборки: если zip релиза скачать не удалось, он останавливается с причиной и не подменяет релиз веткой main. Остальные способы установки (релизный zip, git), все флаги и удаление — раздел [«Установка»](#установка).
 
@@ -203,7 +203,7 @@ Bootstrap ставит только выпущенные сборки: если 
 Вручную: закройте VibeForma из трея и выполните команду быстрого старта ещё раз. Если программа стоит не в папке по умолчанию, добавьте `-Target`:
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Target "D:\VibeForma"
+iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Target "D:\VibeForma"
 ```
 
 Обновление — тот же релизный zip с GitHub, что и первая установка, вместе с `SHA256SUMS` для сверки; больше ничего не скачивается и дополнительных шагов не нужно.
@@ -219,16 +219,16 @@ Windows 10/11, Python 3.10+ (лучше 3.12+). С видеокартой NVIDIA
 **Одна команда (PowerShell, Windows 10+):**
 
 ```powershell
-irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex
+irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex
 ```
 
 Бутстрап скачает последний релиз вместе с `SHA256SUMS`, сверит хеш, распакует архив и запустит установщик — всё остальное (.venv, зависимости, модели, ярлыки) произойдёт само. Ставится только релизная сборка: если релизного zip нет, бутстрап останавливается и объясняет причину, а не скачивает ветку main. Без `-Model` установщик открывает небольшое окно с выпадающим списком на каждый движок (Whisper и GigaAM), выбором микрофона по умолчанию и языка распознавания; «не скачивать» в списке оставляет этот движок вне установки, поэтому установка только с Whisper, только с GigaAM и с двумя движками — это выбор, а оба списка пустыми отклоняются. С параметрами:
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Model large-v3 -NoRun"
+iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Model large-v3 -NoRun"
 ```
 
-(из `cmd.exe`: `powershell -c "irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex"`)
+(из `cmd.exe`: `powershell -c "irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex"`)
 
 **Вариант A — релизный zip:** скачайте `VibeForma-<версия>.zip` в [Releases](../../releases), распакуйте, запустите `install.cmd`.
 

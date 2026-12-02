@@ -175,3 +175,20 @@ def test_whitelist_matches_the_committed_app_tree():
     committed = set(line.strip().replace("\\", "/")
                     for line in proc.stdout.splitlines() if line.strip())
     assert committed == set(release.APP_FILES)
+
+
+def test_build_ships_install_ps1_and_checksum(tree, tmp_path):
+    """Release build copies install.ps1 alongside the zip and records both in SHA256SUMS."""
+    (tree / "install.ps1").write_text("# bootstrap\n", encoding="utf-8")
+    out_dir = tmp_path / "dist"
+    files = release.collect("0.5.2")
+    zip_path, sums_path, zip_digest = release.build("0.5.2", files, str(out_dir))
+    ps1_dst = out_dir / "install.ps1"
+    assert os.path.isfile(zip_path)
+    assert ps1_dst.is_file()
+    ps1_digest = release.sha256_file(str(ps1_dst))
+    lines = (out_dir / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+    assert lines == [
+        f"{zip_digest}  VibeForma-0.5.2.zip",
+        f"{ps1_digest}  install.ps1",
+    ]

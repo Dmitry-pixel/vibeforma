@@ -1,11 +1,11 @@
 # VibeForma one-command installer bootstrap.
 #
 # Default install (PowerShell, Windows 10+):
-#   irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex
+#   irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex
 # With options:
-#   iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Model large-v3 -NoRun"
+#   iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Model large-v3 -NoRun"
 # From cmd.exe:
-#   powershell -c "irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex"
+#   powershell -c "irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex"
 #
 # The bootstrap downloads the latest release zip, unpacks it and runs
 # install.py, which does the real work (venv, pip, model, shortcuts,

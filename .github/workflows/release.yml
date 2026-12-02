@@ -74,5 +74,6 @@ jobs:
           body_path: dist/RELEASE_NOTES.md
           files: |
             dist/VibeForma-*.zip
+            dist/install.ps1
             dist/SHA256SUMS
           fail_on_unmatched_files: true

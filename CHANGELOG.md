@@ -1,3 +1,8 @@
+## 0.5.19 — 2026-12-02
+
+### Changed
+- **Release-pinned `install.ps1` bootstrap.** `tools/build_release.py` now copies `install.ps1` alongside `VibeForma-<version>.zip` and records its SHA-256 in `SHA256SUMS`; `.github/workflows/release.yml` attaches `dist/install.ps1` to every GitHub Release. Quick-start and install commands in `README.md`, `README.ru.md` and `install.ps1` now pull from `releases/latest/download/install.ps1` instead of the `main` branch.
+
 ## 0.5.18 — 2026-12-01
 
 ### Added

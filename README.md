@@ -78,7 +78,7 @@ The full history is in [CHANGELOG.md](CHANGELOG.md) and on the [site](https://vi
 Windows 10/11 x64, Python 3.10–3.14 on `PATH`. One command in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex
+irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex
 ```
 
 It finds Python, downloads the latest release, installs everything into `%LOCALAPPDATA%\VibeForma` (its own `.venv`, the dependencies, the speech model, shortcuts and a Settings > Apps entry) and starts the service. Press `Ctrl+Alt+Space` in any app and speak.
@@ -90,7 +90,7 @@ To launch it later: **Start menu → VibeForma**, the desktop shortcut, or `%LOC
 Options go after the script block:
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Model large-v3 -NoRun"
+iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Model large-v3 -NoRun"
 ```
 
 - `-Model <name>` — the active Whisper model, instead of showing the choice window
@@ -99,7 +99,7 @@ iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/ins
 - `-DryRun` — print the plan and change nothing
 - `-NoRun` — do not launch the service at the end
 
-From `cmd.exe`: `powershell -c "irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex"`
+From `cmd.exe`: `powershell -c "irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex"`
 
 The bootstrap installs released builds only: when no release zip can be downloaded it stops with the reason and never falls back to the main branch. Other ways to install (a release zip, a git clone), every flag and uninstall — [Install](#install).
 
@@ -203,7 +203,7 @@ The service checks GitHub releases in the background (every 2 h by default; the 
 To update by hand, close VibeForma from the tray and run the quick-start command again. If the app lives outside the default folder, add `-Target`:
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Target "D:\VibeForma"
+iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Target "D:\VibeForma"
 ```
 
 The update is the same GitHub release zip as the first installation, with its `SHA256SUMS` for the check; nothing else is downloaded and no extra step is required.
@@ -219,16 +219,16 @@ Windows 10/11, Python 3.10–3.14 (3.12+ recommended). With an NVIDIA GPU the re
 **One command (PowerShell, Windows 10+):**
 
 ```powershell
-irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex
+irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex
 ```
 
 The bootstrap downloads the latest release together with its `SHA256SUMS`, verifies the hash, unpacks the archive and runs the installer — everything else (venv, dependencies, models, shortcuts) happens automatically. It installs a released build only: when no release zip is available it stops and explains why instead of falling back to the main branch. Without `-Model` the installer opens a small window with one dropdown per engine (Whisper and GigaAM), the default microphone and the recognition language; "Do not download" in a list leaves that engine out, so a Whisper-only, a GigaAM-only and a two-engine install are all a choice, while both lists empty is refused. With options:
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1) } -Model large-v3 -NoRun"
+iex "& { $(irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1) } -Model large-v3 -NoRun"
 ```
 
-(from `cmd.exe`: `powershell -c "irm https://raw.githubusercontent.com/FormaMindPro/vibeforma/main/install.ps1 | iex"`)
+(from `cmd.exe`: `powershell -c "irm https://github.com/FormaMindPro/vibeforma/releases/latest/download/install.ps1 | iex"`)
 
 **Option A — release zip:** grab `VibeForma-<version>.zip` from [Releases](../../releases), unzip, double-click `install.cmd`.
 
