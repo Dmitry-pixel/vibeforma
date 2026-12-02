@@ -512,6 +512,7 @@ class SettingsWindow:
         self.win.bind("<Control-s>", lambda _e: self._save())
         self.win.bind("<Escape>", lambda _e: self.win.destroy())
         with contextlib.suppress(Exception):
+            winfx.brand_icon(self.win)
             winfx.round_native(self.win)
             winfx.dark_title(self.win)
 

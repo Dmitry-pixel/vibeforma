@@ -482,6 +482,8 @@ class Hud:
         self._base_h = self._root_h = base_h
 
         self.root.title("VibeForma")
+        with contextlib.suppress(Exception):
+            winfx.brand_icon(self.root)
         self.root.geometry("{}x{}+{}+{}".format(*self._place(base_h)))
         self.root.attributes("-topmost", True)
         self.root.overrideredirect(True)   # borderless

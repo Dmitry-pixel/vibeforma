@@ -8,7 +8,7 @@ from typing import Any
 import dictionary
 import snippets
 
-VERSION = "0.5.21"
+VERSION = "0.5.22"
 
 SERVICE_DIR = os.path.dirname(os.path.abspath(__file__))
 # The service folder holds run.cmd and main.py both in a source checkout

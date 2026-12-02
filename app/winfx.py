@@ -13,7 +13,14 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 import sys
+
+APP_USER_MODEL_ID = "FormaMindPro.VibeForma"
+_ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+_ICON_ICO = os.path.join(_ASSETS_DIR, "icon.ico")
+_ICON_PNG = os.path.join(_ASSETS_DIR, "icon.png")
+_app_id_set = False
 
 _DWMWA_WINDOW_CORNER_PREFERENCE = 33
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
@@ -132,3 +139,45 @@ def keep_round_region(win, radius_px: int = 14) -> None:
         _apply_region(win, radius_px)
 
     win.bind("<Configure>", apply, add="+")
+
+
+def set_app_id() -> bool:
+    """Bind the process to VibeForma's AppUserModelID on Windows."""
+    global _app_id_set
+    if sys.platform != "win32":
+        return False
+    if _app_id_set:
+        return True
+    try:
+        shell32 = ctypes.windll.shell32
+        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [
+            ctypes.c_wchar_p,
+        ]
+        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+        hr = shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        _app_id_set = hr == 0
+        return _app_id_set
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        return False
+
+
+def brand_icon(win) -> bool:
+    """Apply the VibeForma brand icon (.ico / .png) to a Tk or Toplevel window."""
+    set_app_id()
+    applied = False
+    if os.path.isfile(_ICON_ICO):
+        with contextlib.suppress(Exception):
+            win.iconbitmap(default=_ICON_ICO)
+            applied = True
+        with contextlib.suppress(Exception):
+            win.iconbitmap(_ICON_ICO)
+            applied = True
+    if os.path.isfile(_ICON_PNG):
+        with contextlib.suppress(Exception):
+            import tkinter as tk
+
+            photo = tk.PhotoImage(master=win, file=_ICON_PNG)
+            win._brand_icon_photo = photo
+            win.iconphoto(False, photo)
+            applied = True
+    return applied

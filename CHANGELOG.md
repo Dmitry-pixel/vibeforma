@@ -1,3 +1,13 @@
+## 0.5.22 — 2026-12-02
+
+### Fixed
+- **Branded taskbar and window icon on Windows.** Bound the process to the
+  `FormaMindPro.VibeForma` `AppUserModelID` (`winfx.set_app_id()`) and applied
+  the VibeForma brand icon (`app/assets/icon.ico` and `app/assets/icon.png` via
+  `winfx.brand_icon()`) to the settings window, HUD root, onboarding wizard,
+  diagnostics dialog, and dictionary learning dialog so Windows shows the
+  VibeForma icon in the taskbar instead of the generic Python icon.
+
 ## 0.5.21 — 2026-12-02
 
 ### Changed

@@ -343,6 +343,9 @@ def show_report(master, tr, log):
     text = render(header, items)
     win = tk.Toplevel(master)
     win.title(tr("doctor.title"))
+    with contextlib.suppress(Exception):
+        import winfx
+        winfx.brand_icon(win)
     win.configure(bg=bg)
     body = tk.Frame(win, bg=bg)
     body.pack(fill="both", expand=True, padx=12, pady=(10, 4))

@@ -628,6 +628,9 @@ def run_cli(command: str, *, status_file: str | None = None,
 def main() -> None:
     if sys.platform == "win32":
         _enable_dpi_awareness()
+        with contextlib.suppress(Exception):
+            import winfx
+            winfx.set_app_id()
     if "--doctor" in sys.argv:
         import doctor
         sys.exit(doctor.main())

@@ -143,6 +143,9 @@ class OnboardingWindow:
 
         self.win = tk.Toplevel(master)
         self.win.title(self.tr("onboarding.title"))
+        with contextlib.suppress(Exception):
+            import winfx
+            winfx.brand_icon(self.win)
         self.win.configure(bg="#16181D")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._skip)

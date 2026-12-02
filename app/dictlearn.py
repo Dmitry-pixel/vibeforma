@@ -256,6 +256,9 @@ def pair_dialog(parent, tr, from_text, cfg=None, save=None):
     except Exception:  # noqa: BLE001 - a destroyed parent means no dialog
         return False
     win.title(tr("dictlearn.title"))
+    with contextlib.suppress(Exception):
+        import winfx
+        winfx.brand_icon(win)
     win.transient(parent)
     win.resizable(False, False)
     with contextlib.suppress(Exception):
