@@ -12,9 +12,13 @@ separate card, not this one.
 
 The package reads audio through ``gigaam.preprocess.load_audio``, which
 shells out to ffmpeg - a binary this product does not ship. ``load()``
-replaces ``gigaam.model.load_audio`` with our own stdlib WAV reader (one
-swap per process): every take is written to a temporary 16-bit mono 16 kHz
-WAV and read back by the package through that swap, so no ffmpeg is needed.
+replaces ``gigaam.model.load_audio`` with our own in-memory reader (one swap
+per process): the take is put into a thread-local slot, read back by the
+package through that swap, and the slot is cleared in ``finally`` - no
+temporary WAV and no ffmpeg. A live preview rides the package's native
+``GigaAMStreaming`` session; the file mode batches windows through one
+``forward``/``_decode`` pass, with VAD cutting the silence and honoring
+``clip_timestamps`` (card-464).
 
 What the engine does not report: GigaAM carries no ``avg_logprob``,
 ``no_speech_prob`` or ``compression_ratio`` readings, so its segments never
@@ -31,18 +35,39 @@ import shutil
 import tempfile
 import threading
 import time
-import wave
 from typing import Any
 
 import engine_catalog
 import model_files
 import numpy as np
+import transcript
 from config import MODELS_DIR
 from numpy.typing import NDArray
 from transcript import Segment
 from vibeforma import streams
 
 SAMPLE_RATE = 16000
+# The package reads a take through ``load_audio(path)``; the swap installed in
+# ``load()`` ignores the path and answers from this thread's slot instead. Two
+# engines in one process never share a slot: the slot is thread-local.
+MEMORY_AUDIO_PATH = "<memory>"
+# A live preview publishes only the tail of the accumulated text: roughly the
+# last ten seconds of speech, never the whole take.
+STREAM_TAIL_CHARS = 400
+# One batched forward never carries more windows than this (card-464): the
+# file adapter builds batches of the same size and the engine re-checks it.
+MAX_BATCH = 8
+# The VAD checkpoint the package caches beside the ASR checkpoints.
+VAD_CKPT = "vad.ckpt"
+
+
+class _AudioSlot(threading.local):
+    """The take a swapped GigaAM reader may pick up on this thread."""
+
+    audio: Any = None
+
+
+_AUDIO = _AudioSlot()
 # The package refuses a take longer than this window; a longer one is cut
 # into windows here and the texts are joined (the same bound as the
 # package's LONGFORM_THRESHOLD).
@@ -151,26 +176,20 @@ def _drop_partial(root: str, model_id: str, log: logging.Logger) -> None:
                         path, error)
 
 
-def read_wav_16k(path: str) -> Any:
-    """A 16 kHz mono 16-bit WAV as a 1-D float32 torch tensor.
+def read_memory_audio(path: str) -> Any:
+    """The take already in memory as a 1-D float32 torch tensor.
 
-    The stand-in for ``gigaam.model.load_audio``: stdlib ``wave`` only, no
-    ffmpeg. Anything else is refused by name, not downsampled by guess -
-    the only files that reach here are the ones ``_write_wav`` just made.
+    The stand-in for ``gigaam.model.load_audio``: the engine fills the
+    thread-local slot before ``model.transcribe`` and clears it in
+    ``finally``, so no temporary WAV ever reaches the disk and no ffmpeg is
+    needed. The path is required by the package's signature and ignored.
     """
     import torch
 
-    with wave.open(path, "rb") as handle:
-        channels = handle.getnchannels()
-        width = handle.getsampwidth()
-        rate = handle.getframerate()
-        if channels != 1 or width != 2 or rate != SAMPLE_RATE:
-            raise ValueError(
-                f"gigaam reader wants 16 kHz mono 16-bit WAV, got"
-                f" rate={rate} channels={channels} width={width * 8}-bit")
-        raw = handle.readframes(handle.getnframes())
-    data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    return torch.from_numpy(data)
+    data = _AUDIO.audio
+    if data is None:
+        raise RuntimeError("gigaam reader has no take in memory")
+    return torch.from_numpy(np.ascontiguousarray(data, dtype=np.float32))
 
 
 class GigaAMEngine:
@@ -194,6 +213,20 @@ class GigaAMEngine:
         self.last_segments: list[Segment] = []
         self.last_language_hint: dict[str, Any] | None = None
         self.last_timings: dict[str, float] = {}
+        # The native streaming session of the current live take (card-464).
+        # It is rebuilt on a language or model change and dropped by the
+        # final pass and by unload; a failed build falls back to the
+        # windowed in-memory decode for the rest of this engine's life.
+        self._stream: Any = None
+        self._stream_lang = ""
+        self._stream_model = ""
+        self._stream_prev: NDArray[np.float32] | None = None
+        self._stream_text = ""
+        self._stream_broken = False
+        # The VAD model loaded beside the ASR checkpoint, when it is on disk.
+        self._vad_model: Any = None
+        self._vad_lock = threading.Lock()
+        self._vad_warned = False
 
     def _model_id(self) -> str:
         """The GigaAM checkpoint id this engine serves or would load."""
@@ -259,7 +292,7 @@ class GigaAMEngine:
         """
         import gigaam
         import gigaam.model as gigaam_model
-        gigaam_model.load_audio = read_wav_16k
+        gigaam_model.load_audio = read_memory_audio
         self._gigaam = gigaam
         root = self._root()
         os.makedirs(MODELS_DIR, exist_ok=True)
@@ -292,57 +325,389 @@ class GigaAMEngine:
             self.log.info("GigaAM %s loaded in %.1f s (device=%s)",
                           model_id, time.time() - t0, device)
 
-    def _write_wav(self, path: str, audio: NDArray[np.float32]) -> None:
-        """One take as the 16 kHz mono 16-bit WAV the package's reader wants."""
-        pcm = (np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0)
-               * 32767.0).astype(np.int16)
-        with wave.open(path, "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(SAMPLE_RATE)
-            handle.writeframes(pcm.tobytes())
+    def _words_of(self, words: Any, offset_s: float) -> list[transcript.Word]:
+        """The package's words on the product's absolute timeline.
 
-    def _result_text(self, result: Any) -> str:
-        """One model answer as text: the e2e head, a bare result, a string."""
+        ``gigaam.types.Word`` carries text, start and end only; the product's
+        ``transcript.Word`` also keeps a probability, which GigaAM does not
+        report, so it stays None (card-464).
+        """
+        out: list[transcript.Word] = []
+        for word in words or ():
+            out.append(transcript.Word(
+                start=float(getattr(word, "start", 0.0)) + offset_s,
+                end=float(getattr(word, "end", 0.0)) + offset_s,
+                text=str(getattr(word, "text", "") or ""),
+                probability=None,
+            ))
+        return out
+
+    def _parse_result(self, result: Any, *, offset_s: float = 0.0,
+                      word_timestamps: bool = True,
+                      ) -> tuple[str, list[transcript.Word]]:
+        """One model answer as text and words: e2e head, bare result, string."""
         if isinstance(result, dict):
             result = result.get(HEAD)
         if isinstance(result, str):
-            return result
-        return str(getattr(result, "text", "") or "")
+            return result, []
+        text = str(getattr(result, "text", "") or "")
+        words = getattr(result, "words", None) if word_timestamps else None
+        return text, self._words_of(words, offset_s)
 
-    def _decode(self, audio: NDArray[np.float32], language: str) -> str:
+    def _collapse_loops(self, text: str) -> str:
+        """One n-gram repeated at least three times collapses to one copy.
+
+        Only a whole text made of one repeated 1-8 word n-gram is folded: a
+        normal phrase with a repeated word inside keeps its words. The
+        filter guards dictation against GigaAM's repetition loops (card-464);
+        any other repetition is the speech and is left as decoded.
+        """
+        tokens = str(text or "").split()
+        if len(tokens) < 3:
+            return text
+        for size in range(1, min(8, len(tokens) // 3) + 1):
+            if len(tokens) % size:
+                continue
+            unit = tokens[:size]
+            if all(tokens[index:index + size] == unit
+                   for index in range(size, len(tokens), size)):
+                self.log.debug("GigaAM loop collapsed: %s x%d",
+                               " ".join(unit), len(tokens) // size)
+                return " ".join(unit)
+        return text
+
+    def _decode(self, audio: NDArray[np.float32], language: str, *,
+                word_timestamps: bool = True,
+                ) -> tuple[str, list[transcript.Word]]:
         """The take through the model, window by window, texts joined.
 
-        Each window is a fresh temporary WAV (the package API takes a path
-        only) and the file goes in ``finally`` - a take never outlives its
-        decode. An empty array is empty text without touching the model.
+        The take is already in memory: the thread-local slot is filled
+        before ``model.transcribe`` and cleared in ``finally``, so the
+        package's swapped reader never touches a temporary WAV (card-464).
+        An empty array is empty text without touching the model.
 
-        The language tag reaches the model only where the checkpoint carries
-        language conditioning (``language_embedding`` is not None); a plain
-        checkpoint such as v4_ctc has no such parameter and is called
-        without the keyword (card-431).
+        Words are shifted by the window's absolute start; a window whose
+        text exactly repeats the previous non-empty window's text is the
+        package's own loop and is dropped. The language tag reaches the
+        model only where the checkpoint carries language conditioning
+        (``language_embedding`` is not None); a plain checkpoint such as
+        v4_ctc has no such parameter and is called without the keyword
+        (card-431).
         """
         if audio.shape[0] <= 0:
-            return ""
+            return "", []
         takes_language = getattr(self.model, "language_embedding", None) is not None
         pieces: list[str] = []
+        words: list[transcript.Word] = []
+        previous = ""
         for start in range(0, int(audio.shape[0]), MAX_WINDOW_SAMPLES):
-            window = audio[start:start + MAX_WINDOW_SAMPLES]
-            fd, path = tempfile.mkstemp(prefix="gigaam_", suffix=".wav")
-            os.close(fd)
+            window = np.ascontiguousarray(
+                audio[start:start + MAX_WINDOW_SAMPLES], dtype=np.float32)
+            offset = start / float(SAMPLE_RATE)
+            _AUDIO.audio = window
             try:
-                self._write_wav(path, window)
+                kwargs: dict[str, Any] = {
+                    "word_timestamps": word_timestamps}
                 if takes_language:
-                    result = self.model.transcribe(path, language=language)
-                else:
-                    result = self.model.transcribe(path)
-                text = self._result_text(result)
+                    kwargs["language"] = language
+                result = self.model.transcribe(MEMORY_AUDIO_PATH, **kwargs)
             finally:
-                with contextlib.suppress(OSError):
-                    os.remove(path)
+                _AUDIO.audio = None
+            text, window_words = self._parse_result(
+                result, offset_s=offset, word_timestamps=word_timestamps)
+            text = self._collapse_loops(text)
+            if text and text == previous:
+                self.log.debug(
+                    "GigaAM window repeats the previous one; dropped")
+                continue
             if text:
                 pieces.append(text)
-        return " ".join(pieces).strip()
+                words.extend(window_words)
+                previous = text
+        return " ".join(pieces).strip(), words
+
+    # -- native streaming of a live preview (card-464) ---------------------
+    def _forget_stream(self) -> None:
+        """Drop the live streaming session and everything it published."""
+        self._stream = None
+        self._stream_lang = ""
+        self._stream_model = ""
+        self._stream_prev = None
+        self._stream_text = ""
+
+    def _stream_session(self, lang: str, model_id: str) -> Any:
+        """The one streaming session of this take, built on first use."""
+        if (self._stream is not None
+                and self._stream_lang == lang
+                and self._stream_model == model_id):
+            return self._stream
+        self._forget_stream()
+        if self._gigaam is None:
+            raise RuntimeError("GigaAMStreaming is unavailable")
+        self._stream = self._gigaam.GigaAMStreaming(
+            self.model, future_context_ms=None, language=lang,
+            word_timestamps=True)
+        self._stream_lang = lang
+        self._stream_model = model_id
+        return self._stream
+
+    def _stream_overlap(self, previous: NDArray[np.float32],
+                        snapshot: NDArray[np.float32]) -> int:
+        """The longest suffix of ``previous`` that opens ``snapshot``."""
+        limit = min(int(previous.shape[0]), int(snapshot.shape[0]))
+        if limit <= 0:
+            return 0
+        candidates = np.flatnonzero(previous[-limit:] == snapshot[0])
+        if candidates.size > 4096:
+            candidates = candidates[-4096:]
+        for index in candidates[::-1]:
+            length = limit - int(index)
+            if length <= 0:
+                continue
+            if np.array_equal(previous[-length:], snapshot[:length]):
+                return length
+        return 0
+
+    def _stream_delta(self, snapshot: NDArray[np.float32],
+                      ) -> tuple[NDArray[np.float32], bool]:
+        """New samples since the previous snapshot; reset when they broke.
+
+        A growing snapshot makes the previous one its prefix, a sliding one
+        keeps its tail at the head of the new; anything without an overlap
+        is a break and the caller resets the session and feeds it whole.
+        """
+        previous = self._stream_prev
+        if previous is None or previous.shape[0] == 0:
+            return snapshot, False
+        if (previous.shape[0] <= snapshot.shape[0]
+                and np.array_equal(snapshot[:previous.shape[0]], previous)):
+            return snapshot[previous.shape[0]:], False
+        if (previous.shape[0] >= snapshot.shape[0]
+                and np.array_equal(
+                    previous[previous.shape[0] - snapshot.shape[0]:],
+                    snapshot)):
+            return snapshot[:0], False
+        overlap = self._stream_overlap(previous, snapshot)
+        if overlap:
+            return snapshot[overlap:], False
+        return snapshot, True
+
+    def _tail(self, text: str) -> str:
+        """The last words a live preview may publish (about ten seconds)."""
+        value = str(text or "").strip()
+        if len(value) <= STREAM_TAIL_CHARS:
+            return value
+        cut = value[-STREAM_TAIL_CHARS:]
+        space = cut.find(" ")
+        return cut[space + 1:].strip() if space >= 0 else cut.strip()
+
+    def _stream_feed(self, snapshot: NDArray[np.float32], lang: str,
+                     model_id: str) -> str:
+        """Feed one snapshot to the streaming session; its published tail."""
+        stream = self._stream_session(lang, model_id)
+        delta, reset = self._stream_delta(snapshot)
+        if reset:
+            stream.reset_state()
+            self._stream_text = ""
+        self._stream_prev = snapshot
+        if delta.shape[0] <= 0:
+            return self._tail(self._stream_text)
+        import torch
+        result = stream.transcribe_partial(
+            torch.from_numpy(np.ascontiguousarray(delta, dtype=np.float32)))
+        text, _words = self._parse_result(result, word_timestamps=False)
+        text = str(text or "").strip()
+        if text:
+            self._stream_text = (f"{self._stream_text} {text}".strip()
+                                 if self._stream_text else text)
+        return self._tail(self._stream_text)
+
+    def _partial_text(self, audio: NDArray[np.float32], lang: str,
+                      model_id: str) -> str:
+        """A live preview: native streaming, or the windowed fallback once."""
+        if not self._stream_broken:
+            try:
+                return self._stream_feed(audio, lang, model_id)
+            except Exception as exc:  # noqa: BLE001 - the preview never breaks a take
+                self._stream_broken = True
+                self._forget_stream()
+                self.log.warning(
+                    "GigaAM streaming is unavailable; windowed decode is "
+                    "used: %s", exc)
+        text, _words = self._decode(audio, lang, word_timestamps=False)
+        return self._tail(text)
+
+    # -- VAD and batched file inference (card-464) -------------------------
+    def _vad_warn(self, error: Any) -> None:
+        """Name an absent VAD once; fixed windows are the fallback."""
+        if self._vad_warned:
+            return
+        self._vad_warned = True
+        self.log.warning(
+            "GigaAM VAD is unavailable; fixed windows are used: %s", error)
+
+    def _silero_intervals(self, audio: NDArray[np.float32],
+                          pad_s: float) -> list[tuple[int, int]] | None:
+        """Silero VAD speech sample ranges, or None when it cannot run."""
+        try:
+            import gigaam_files
+            from faster_whisper.vad import get_speech_timestamps
+            rows = get_speech_timestamps(
+                np.ascontiguousarray(audio, dtype=np.float32),
+                sampling_rate=SAMPLE_RATE,
+                max_speech_duration_s=gigaam_files.GIGAAM_CUE_S,
+                speech_pad_ms=int(round(max(0.0, float(pad_s)) * 1000)),
+            )
+        except Exception as exc:  # noqa: BLE001 - an absent VAD is not fatal
+            self._vad_warn(exc)
+            return None
+        return [(int(row["start"]), int(row["end"])) for row in rows]
+
+    def _vad_intervals(self, audio: NDArray[np.float32],
+                       ) -> list[tuple[float, float]] | None:
+        """The package VAD's speech ranges in seconds, or None on failure."""
+        try:
+            import torch
+            package = self._gigaam
+            if package is None:
+                import gigaam
+                package = gigaam
+            with streams.devnull_streams(), self._vad_lock:
+                if self._vad_model is None:
+                    self._vad_model = package.load_model(
+                        "vad", device=self._device(),
+                        download_root=self._root())
+            import gigaam.vad_utils as vad_utils
+            waveform = torch.from_numpy(
+                np.ascontiguousarray(audio, dtype=np.float32))
+            probs = self._vad_model.speech_probs(waveform).numpy()
+            duration = int(audio.shape[0]) / float(SAMPLE_RATE)
+            rows: Any = vad_utils.speech_timestamps(
+                probs, float(self._vad_model.step_sec), duration)
+            return [(float(start), float(end)) for start, end in rows]
+        except Exception as exc:  # noqa: BLE001 - fall back to Silero
+            self.log.debug("GigaAM VAD unavailable: %s", exc)
+            return None
+
+    def speech_intervals(self, audio: NDArray[np.float32],
+                         pad_s: float = 0.2) -> list[tuple[int, int]] | None:
+        """Speech ranges as sample pairs, padded; None when VAD cannot run.
+
+        The package VAD is used when ``vad.ckpt`` sits in the GigaAM folder;
+        otherwise Silero through faster-whisper. Nothing is downloaded here:
+        an absent VAD is named once in the log and the caller keeps fixed
+        windows (card-464). An empty list means the take holds no speech.
+        """
+        count = int(audio.shape[0])
+        if count <= 0:
+            return []
+        pad = max(0, int(round(max(0.0, float(pad_s)) * SAMPLE_RATE)))
+        vad_path = os.path.join(self._root(), VAD_CKPT)
+        if os.path.isfile(vad_path):
+            vad_rows = self._vad_intervals(audio)
+            if vad_rows is not None:
+                return [(max(0, int(round(start * SAMPLE_RATE)) - pad),
+                         min(count, int(round(end * SAMPLE_RATE)) + pad))
+                        for start, end in vad_rows]
+        silero_rows = self._silero_intervals(audio, pad_s)
+        if silero_rows is None:
+            return None
+        return [(max(0, start), min(count, end))
+                for start, end in silero_rows if end > start]
+
+    def _trim_silence(self, audio: NDArray[np.float32]) -> NDArray[np.float32]:
+        """The take from its first to its last speech, pauses kept inside.
+
+        ``None`` from the VAD leaves the take untouched, an empty list is an
+        empty take (the model is never asked), and speech ranges widen the
+        cut at both ends by the padding ``speech_intervals`` already added.
+        """
+        if audio.shape[0] <= 0:
+            return audio
+        intervals = self.speech_intervals(audio)
+        if intervals is None:
+            return audio
+        if not intervals:
+            return np.asarray(audio[:0], dtype=np.float32)
+        start = max(0, min(int(begin) for begin, _end in intervals))
+        end = min(int(audio.shape[0]),
+                  max(int(finish) for _begin, finish in intervals))
+        if end <= start:
+            return np.asarray(audio[:0], dtype=np.float32)
+        return np.ascontiguousarray(audio[start:end], dtype=np.float32)
+
+    def transcribe_batch(self, windows: list[NDArray[np.float32]], *,
+                         language: str | None = None,
+                         word_timestamps: bool = True,
+                         ) -> list[tuple[str, list[transcript.Word]]]:
+        """Read up to a batch of windows in one forward pass.
+
+        The package pads the windows (``AudioDataset.collate``), runs one
+        ``forward`` and one ``_decode``; words are relative to each window,
+        so the caller adds the window's absolute start. A stand-in model
+        without ``forward``/``_decode`` is read window by window through
+        ``transcribe`` instead, which keeps the file mode working on it.
+        """
+        if not windows:
+            return []
+        lang = self._language(language)
+        model_id = self._model_id()
+        accepted = languages_for(model_id)
+        if lang not in accepted:
+            raise ValueError(
+                f"gigaam {model_id} takes {', '.join(accepted)}: {lang}")
+        with self._lock:
+            if self.model is None:
+                raise RuntimeError("GigaAM is not loaded")
+            results: list[tuple[str, list[transcript.Word]]] = []
+            for offset in range(0, len(windows), MAX_BATCH):
+                chunk = [np.ascontiguousarray(window, dtype=np.float32)
+                         for window in windows[offset:offset + MAX_BATCH]]
+                results.extend(self._batch_once(chunk, lang,
+                                                word_timestamps))
+            return results
+
+    def _batch_once(self, windows: list[NDArray[np.float32]], lang: str,
+                    word_timestamps: bool,
+                    ) -> list[tuple[str, list[transcript.Word]]]:
+        """One padded forward pass over at most ``MAX_BATCH`` windows."""
+        batchable = (callable(getattr(self.model, "forward", None))
+                     and callable(getattr(self.model, "_decode", None)))
+        if not batchable:
+            return [self._decode(window, lang, word_timestamps=word_timestamps)
+                    for window in windows]
+        try:
+            import torch
+            from gigaam.utils import AudioDataset
+        except Exception as exc:  # noqa: BLE001 - a missing torch is the fallback
+            self.log.debug("GigaAM batch path unavailable: %s", exc)
+            return [self._decode(window, lang, word_timestamps=word_timestamps)
+                    for window in windows]
+        tensors = [torch.from_numpy(window) for window in windows]
+        batch, lengths = AudioDataset.collate(tensors)
+        with contextlib.suppress(Exception):
+            device = next(self.model.parameters()).device
+            batch = batch.to(device)
+            lengths = lengths.to(device)
+        encoded, encoded_lengths = self.model.forward(batch, lengths, lang)
+        decoded = self.model._decode(
+            encoded, encoded_lengths, lengths, word_timestamps)
+        items = (decoded.get(HEAD) or []
+                 if isinstance(decoded, dict) else decoded)
+        out: list[tuple[str, list[transcript.Word]]] = []
+        previous = ""
+        for text, words in items:
+            text = self._collapse_loops(str(text or ""))
+            if text and text == previous:
+                self.log.debug(
+                    "GigaAM window repeats the previous one; dropped")
+                text = ""
+                words = None
+            elif text:
+                previous = text
+            out.append((text,
+                        self._words_of(words, 0.0) if word_timestamps else []))
+        return out
 
     def _language(self, language: str | None = None) -> str:
         """The pinned language: the job's, else the config's, else English.
@@ -369,7 +734,9 @@ class GigaAMEngine:
         ends. The engine object stays usable for a later ``load``.
         """
         with self._lock:
-            old, self.model = self.model, None
+            old = self.model
+            self.model = None
+            self._forget_stream()
         del old
         gc.collect()
 
@@ -391,13 +758,18 @@ class GigaAMEngine:
                    language: str | None = None) -> str:
         """Transcribe 16 kHz float32 mono audio; returns stripped text.
 
-        One decode for a live partial and for the final pass alike: GigaAM
-        exposes no beam or temperature the dictation presets could widen.
+        The take is cut to its first and last speech before anything else
+        (card-464): an absent VAD leaves it untouched, a silent take answers
+        empty without asking the model, and a live partial never touches the
+        readings of the last final. A partial rides the native streaming
+        session over the new samples of the sliding snapshot; the final pass
+        is authoritative - a full in-memory decode by windows, then the
+        streaming session is dropped.
+
         The final pass records the take on ``last_segments`` (one segment
-        over the whole take - the package answers streaming deltas without
-        usable timestamps), clears ``last_language_hint`` (GigaAM has no
-        language detection) and writes ``last_timings`` for the take
-        timeline. A partial never touches them.
+        over the trimmed take with the package's own words when they came),
+        clears ``last_language_hint`` (GigaAM has no language detection) and
+        writes ``last_timings`` for the take timeline.
 
         ``language`` is the request's own language when it names one; it
         wins over the config for the HTTP API, while dictation keeps passing
@@ -424,11 +796,39 @@ class GigaAMEngine:
                 raise RuntimeError("GigaAM is not loaded")
             t0 = time.time()
             work = time.monotonic()
-            text = self._decode(audio, lang)
-            decode_s = time.monotonic() - work
-            if not partial:
+            trimmed = self._trim_silence(audio)
+            if trimmed.shape[0] <= 0:
+                decode_s = time.monotonic() - work
+                if not partial:
+                    self.last_segments = []
+                    self.last_language_hint = None
+                    self.last_timings = {
+                        "lock_wait_s": lock_wait,
+                        "decode_s": decode_s,
+                        "language_s": 0.0,
+                        "first_segment_at": 0.0,
+                        "segments": 0.0,
+                        "chars": 0.0,
+                    }
+                if verbose:
+                    self.log.info(
+                        "GigaAM transcription: audio %.1f s, no speech",
+                        audio.shape[0] / float(SAMPLE_RATE))
+                return ""
+            if partial:
+                text = self._partial_text(trimmed, lang, model_id)
+                decode_s = time.monotonic() - work
+            else:
+                try:
+                    text, words = self._decode(trimmed, lang)
+                finally:
+                    # The final pass is authoritative: the streaming
+                    # session of the live take never outlives it.
+                    self._forget_stream()
+                decode_s = time.monotonic() - work
                 self.last_segments = ([
-                    Segment(0.0, len(audio) / float(SAMPLE_RATE), text)]
+                    Segment(0.0, len(trimmed) / float(SAMPLE_RATE), text,
+                            words=words or None)]
                     if text else [])
                 self.last_language_hint = None
                 self.last_timings = {
@@ -485,6 +885,9 @@ class GigaAMEngine:
             old = self.model
             self.model = loaded
             self.cfg["gigaam_model"] = name
+            # The streaming session holds the old checkpoint: a new model is
+            # a new session, never a stale one (card-464).
+            self._forget_stream()
         del old
         gc.collect()
         self.log.info("GigaAM model %s loaded in %.1f s", name, time.time() - t0)

@@ -1,3 +1,29 @@
+## 0.5.20 — 2026-12-02
+
+### Added
+- **Word-level timestamps on GigaAM.** `word_timestamps=True` runs in
+  dictation and in the file mode; a word's time is its own plus its
+  30-second window's start, so times are absolute across the take and the
+  file. SRT and VTT cues are cut by sentences built from GigaAM words, not
+  by window edges.
+- **GigaAM streams from memory, without temporary WAVs.** Live previews go
+  through `GigaAMStreaming` over deltas of a sliding 10-second snapshot; a
+  gap, a language or model change, the final pass and `unload()` reset it;
+  when streaming fails, one warning and the previous windowed decode
+  remains. Audio lives as a tensor in a thread-local slot, so no `.wav` is
+  written per window.
+- **VAD and batching in GigaAM file jobs.** Speech intervals come from the
+  vendored VAD when `vad.ckpt` is present and from Silero otherwise, with
+  padding and a minimum length; windows go to the model in batches of up to
+  eight, and `clip_timestamps` is honoured. A job no longer lists
+  `word_timestamps` or `clip_timestamps` as unavailable; `prompt` stays
+  unavailable.
+- **Silence and repeats in dictation.** VAD trims silence before decode,
+  and an empty slice never calls the model; a repeat filter collapses one
+  n-gram (1-8 words) repeated at least three times into one occurrence,
+  drops a window exactly equal to the previous one, and writes the fact to
+  the debug log. System audio inherits both layers.
+
 ## 0.5.19 — 2026-12-02
 
 ### Changed

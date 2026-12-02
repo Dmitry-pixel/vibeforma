@@ -943,17 +943,12 @@ class FileJobs:
                    if job.word_timestamps is not None
                    else bool(self.cfg.get("file_word_timestamps", False)))
         import engine_catalog
-        if str(job.engine or "").strip().lower() == engine_catalog.GIGAAM:
-            # The whisper-only options are not invented for GigaAM (card-437):
-            # the job says by name what it does not have, the run proceeds
-            # without them, and the subtitle cues are the window bounds.
-            if word_ts:
-                job.warnings.append("word_timestamps_unavailable")
-                word_ts = False
-            if job.prompt:
-                job.warnings.append("prompt_unavailable")
-            if job.clip_timestamps:
-                job.warnings.append("clip_timestamps_unavailable")
+        if (str(job.engine or "").strip().lower() == engine_catalog.GIGAAM
+                and job.prompt):
+            # GigaAM honors word timestamps and clip ranges; only the initial
+            # prompt has no counterpart, and the job says so by name rather
+            # than pretending the option ran (card-464).
+            job.warnings.append("prompt_unavailable")
         try:
             limit = float(self.cfg.get("file_max_s") or 0.0)
             engine = self.engine_factory(job.engine, job.model)

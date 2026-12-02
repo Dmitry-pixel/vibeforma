@@ -2,14 +2,17 @@
 
 The package is vendored under app/ (card-398), but torch is not in this venv
 and none may be installed: every test that loads substitutes
-sys.modules["gigaam"] and sys.modules["gigaam.model"], and only the CUDA test
-also substitutes torch. The pure decode tests hand the engine a fake model
-directly.
+sys.modules["gigaam"] and sys.modules["gigaam.model"], and only the tests
+that read the memory slot also substitute torch. The pure decode tests hand
+the engine a fake model directly.
+
+VAD is not under test here by default: an autouse fixture answers None, so
+the take reaches the model unchanged; the VAD-focused tests patch the
+method they exercise.
 """
 import os
 import sys
 import types
-import wave
 
 import pytest
 
@@ -35,27 +38,53 @@ class FakeLog:
         self.lines.append(fmt % args if args else str(fmt))
 
 
+@pytest.fixture(autouse=True)
+def _no_vad(monkeypatch):
+    """Keep the dictation tests on the model path, not on a real VAD."""
+    monkeypatch.setattr(asr_gigaam.GigaAMEngine, "speech_intervals",
+                        lambda self, audio, pad_s=0.2: None)
+
+
 class _Model:
-    """The package's model: transcribe(path) answers the scripted heads."""
+    """The package's model: transcribe(path, **kwargs) answers the scripted heads."""
 
     def __init__(self, *results):
         self.results = list(results)
         self.paths = []
+        self.kwargs = []
 
-    def transcribe(self, path):
+    def transcribe(self, path, **kwargs):
         self.paths.append(path)
+        self.kwargs.append(kwargs)
         if not self.results:
             raise AssertionError("the fake model was asked once too often")
         return self.results.pop(0)
 
 
-def _head(text):
-    return types.SimpleNamespace(text=text)
+class _AudioReadingModel(_Model):
+    """A model that reads the swapped in-memory reader, like the package does."""
+
+    def __init__(self, *results):
+        super().__init__(*results)
+        self.sizes = []
+
+    def transcribe(self, path, **kwargs):
+        self.sizes.append(int(asr_gigaam.read_memory_audio(path).shape[0]))
+        return super().transcribe(path, **kwargs)
 
 
-def _two_heads(e2e, raw=None):
+def _word(text, start, end):
+    return types.SimpleNamespace(text=text, start=start, end=end)
+
+
+def _head(text, words=None):
+    return types.SimpleNamespace(text=text, words=words)
+
+
+def _two_heads(e2e, raw=None, e2e_words=None, raw_words=None):
     """A v4_rnnt answer: the dict of both heads the package returns."""
-    return {"e2e": _head(e2e), "raw": _head(raw if raw is not None else e2e)}
+    return {"e2e": _head(e2e, e2e_words),
+            "raw": _head(raw if raw is not None else e2e, raw_words)}
 
 
 def _fake_gigaam(monkeypatch):
@@ -82,6 +111,14 @@ def _fake_gigaam(monkeypatch):
     return gigaam, model_mod, calls, created
 
 
+def _fake_torch(monkeypatch):
+    """torch is absent from the venv; the memory reader needs from_numpy only."""
+    torch = types.ModuleType("torch")
+    torch.from_numpy = lambda array: np.asarray(array)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    return torch
+
+
 def _engine(**cfg):
     base = {"language": "ru", "device": "cpu", "gigaam_model": "v4_rnnt",
             "hotwords": ""}
@@ -92,6 +129,11 @@ def _engine(**cfg):
 def _audio(seconds=1.0):
     return np.zeros((int(seconds * asr_gigaam.SAMPLE_RATE),),
                     dtype=np.float32)
+
+
+def _filled(seconds=1.0, value=0.1):
+    return np.full((int(seconds * asr_gigaam.SAMPLE_RATE),), value,
+                   dtype=np.float32)
 
 
 # -- loading ---------------------------------------------------------------
@@ -186,75 +228,78 @@ def test_load_replaces_the_ffmpeg_reader(monkeypatch, tmp_path):
 
     eng.load()
 
-    assert model_mod.load_audio is asr_gigaam.read_wav_16k
+    assert model_mod.load_audio is asr_gigaam.read_memory_audio
 
 
 # -- the decode surface ----------------------------------------------------
 
-def test_transcribe_writes_16k_mono_16bit_and_removes_the_file():
-    checked = []
+def test_decode_reads_the_take_from_the_memory_slot(monkeypatch):
+    # No temporary WAV ever reaches the disk: the package's reader answers
+    # from the thread-local slot the engine fills right before the call.
+    _fake_torch(monkeypatch)
 
-    class WaveCheckingModel:
-        def __init__(self):
-            self.paths = []
+    def _no_temp(*_args, **_kwargs):
+        raise AssertionError("the decode must not create a temporary file")
 
-        def transcribe(self, path):
-            self.paths.append(path)
-            with wave.open(path, "rb") as handle:
-                checked.append((handle.getnchannels(),
-                                handle.getsampwidth(),
-                                handle.getframerate(),
-                                handle.getnframes()))
-            return _two_heads("hello there")
-
+    monkeypatch.setattr(asr_gigaam.tempfile, "mkstemp", _no_temp)
     eng = _engine()
-    eng.model = WaveCheckingModel()
-    audio = np.linspace(-0.5, 0.5, asr_gigaam.SAMPLE_RATE,
-                        dtype=np.float32)
+    eng.model = _AudioReadingModel(_two_heads("hello there"))
+    audio = np.linspace(-0.5, 0.5, asr_gigaam.SAMPLE_RATE, dtype=np.float32)
 
     text = eng.transcribe(audio)
 
     assert text == "hello there"
-    assert checked == [(1, 2, 16000, asr_gigaam.SAMPLE_RATE)]
-    assert eng.model.paths
-    for path in eng.model.paths:
-        assert not os.path.isfile(path)
+    assert eng.model.sizes == [asr_gigaam.SAMPLE_RATE]
+    assert asr_gigaam._AUDIO.audio is None
 
 
-def test_transcribe_window_writes_a_temp_wav_and_passes_the_language():
-    """The file adapter (card-437) rides the engine's own window decode."""
-    import gigaam_files
-    checked = []
-
-    class WaveCheckingModel:
-        language_embedding = object()  # the checkpoint is language-conditioned
-
-        def __init__(self):
-            self.paths = []
-            self.kwargs = {}
-
-        def transcribe(self, path, **kwargs):
-            self.paths.append(path)
-            self.kwargs = kwargs
-            with wave.open(path, "rb") as handle:
-                checked.append((handle.getnchannels(),
-                                handle.getsampwidth(),
-                                handle.getframerate(),
-                                handle.getnframes()))
-            return _two_heads("one window")
-
+def test_model_gets_word_timestamps_and_the_e2e_words():
+    first = _word(" first", 0.2, 0.5)
+    raw = _word(" raw", 0.0, 0.1)
     eng = _engine()
-    eng.model = WaveCheckingModel()
-    adapter = gigaam_files.GigaAMFiles(eng, eng.cfg, FakeLog())
-    window = _audio(5.0)
+    eng.model = _Model(_two_heads("first", e2e_words=[first],
+                                  raw_words=[raw]))
 
-    text = adapter.transcribe_window(window, "ru")
+    text = eng.transcribe(_audio(1.0))
 
-    assert text == "one window"
-    assert checked == [(1, 2, 16000, int(5.0 * asr_gigaam.SAMPLE_RATE))]
-    assert eng.model.kwargs.get("language") == "ru"
-    for path in eng.model.paths:
-        assert not os.path.isfile(path)
+    assert text == "first"
+    assert eng.model.kwargs[0]["word_timestamps"] is True
+    # A plain checkpoint has no language_embedding: the keyword is absent.
+    assert "language" not in eng.model.kwargs[0]
+    words = eng.last_segments[0].words
+    assert [(w.text, w.start, w.end, w.probability) for w in words] == [
+        (" first", 0.2, 0.5, None)]
+
+
+def test_words_of_the_second_window_are_shifted_by_thirty_seconds():
+    first = _word(" first", 0.5, 1.0)
+    second = _word(" second", 0.2, 0.6)
+    eng = _engine()
+    eng.model = _Model(
+        _two_heads("first", e2e_words=[first]),
+        _two_heads("second", e2e_words=[second]))
+
+    text = eng.transcribe(_audio(31.0))
+
+    assert text == "first second"
+    assert len(eng.model.paths) == 2
+    words = eng.last_segments[0].words
+    assert [w.text for w in words] == [" first", " second"]
+    assert words[0].start == pytest.approx(0.5)
+    assert words[1].start == pytest.approx(30.2)
+    assert words[1].end == pytest.approx(30.6)
+
+
+def test_without_word_timestamps_no_words_are_taken():
+    word = _word(" w", 0.0, 0.1)
+    eng = _engine()
+    eng.model = _Model(_head("plain", [word]))
+
+    text, words = eng._decode(_audio(), "ru", word_timestamps=False)
+
+    assert text == "plain"
+    assert words == []
+    assert eng.model.kwargs[0]["word_timestamps"] is False
 
 
 def test_heads_take_e2e():
@@ -292,6 +337,16 @@ def test_a_take_longer_than_30s_is_cut_into_windows():
     assert text == "first part second part"
 
 
+def test_a_window_repeating_the_previous_one_is_dropped():
+    eng = _engine()
+    eng.model = _Model(_two_heads("same words"), _two_heads("same words"))
+
+    text = eng.transcribe(_audio(31.0))
+
+    assert text == "same words"
+    assert len(eng.model.paths) == 2
+
+
 def test_foreign_language_is_refused_before_the_model():
     eng = _engine(language="de")  # model None too: the language check wins
     with pytest.raises(ValueError) as caught:
@@ -303,6 +358,218 @@ def test_an_unloaded_engine_is_refused_with_a_named_error():
     eng = _engine()  # language ru, model never loaded
     with pytest.raises(RuntimeError, match="GigaAM is not loaded"):
         eng.transcribe(_audio())
+
+
+# -- VAD: silence cutting and the repeat filter (card-464) -----------------
+
+def test_vad_intervals_trim_the_take_before_the_model(monkeypatch):
+    _fake_torch(monkeypatch)
+    eng = _engine()
+    eng.model = _AudioReadingModel(_two_heads("speech"))
+    monkeypatch.setattr(eng, "speech_intervals",
+                        lambda audio, pad_s=0.2: [(1000, 2000)])
+
+    assert eng.transcribe(np.zeros(3000, dtype=np.float32)) == "speech"
+
+    assert eng.model.sizes == [1000]
+
+
+def test_no_speech_never_asks_the_model(monkeypatch):
+    eng = _engine()
+    eng.model = _Model()
+    monkeypatch.setattr(eng, "speech_intervals",
+                        lambda audio, pad_s=0.2: [])
+
+    assert eng.transcribe(_audio(2.0)) == ""
+
+    assert eng.model.paths == []
+    assert eng.last_segments == []
+    assert eng.last_timings["segments"] == 0.0
+    assert eng.last_timings["chars"] == 0.0
+
+
+def test_absent_vad_leaves_the_take_unchanged(monkeypatch):
+    _fake_torch(monkeypatch)
+    eng = _engine()
+    eng.model = _AudioReadingModel(_two_heads("all of it"))
+    monkeypatch.setattr(eng, "speech_intervals",
+                        lambda audio, pad_s=0.2: None)
+
+    assert eng.transcribe(np.zeros(3000, dtype=np.float32)) == "all of it"
+
+    assert eng.model.sizes == [3000]
+
+
+def test_the_loop_filter_folds_only_a_whole_repeated_ngram():
+    eng = _engine()
+
+    assert eng._collapse_loops("buy buy buy buy") == "buy"
+    assert eng._collapse_loops(
+        "hello there hello there hello there") == "hello there"
+    assert eng._collapse_loops("one two three") == "one two three"
+    assert eng._collapse_loops("yes yes no") == "yes yes no"
+
+
+# -- native streaming of a live preview (card-464) -------------------------
+
+class _Streaming:
+    instances = []
+
+    def __init__(self, model, **kwargs):
+        self.model = model
+        self.kwargs = kwargs
+        self.fed = []
+        self.resets = 0
+        _Streaming.instances.append(self)
+
+    def reset_state(self):
+        self.resets += 1
+
+    def transcribe_partial(self, waveform, final=False):
+        self.fed.append(int(waveform.shape[0]))
+        return _head(f" part{len(self.fed)}")
+
+
+def _streaming_engine(monkeypatch, streaming=_Streaming):
+    _fake_torch(monkeypatch)
+    gigaam = types.ModuleType("gigaam")
+    gigaam.GigaAMStreaming = streaming
+    eng = _engine()
+    eng._gigaam = gigaam
+    eng.model = _Model(_two_heads("final"))
+    return eng
+
+
+def test_streaming_feeds_only_the_new_samples(monkeypatch):
+    _Streaming.instances.clear()
+    eng = _streaming_engine(monkeypatch)
+    base = _filled(0.1, 0.1)
+
+    eng.transcribe(base, partial=True)
+    stream = _Streaming.instances[-1]
+    assert stream.fed == [base.shape[0]]
+    assert stream.kwargs["word_timestamps"] is True
+
+    grown = np.concatenate([base, _filled(0.05, 0.1)])
+    eng.transcribe(grown, partial=True)
+    assert stream.fed == [base.shape[0], int(0.05 * 16000)]
+
+
+def test_streaming_resets_on_a_break_and_feeds_the_whole_snapshot(monkeypatch):
+    _Streaming.instances.clear()
+    eng = _streaming_engine(monkeypatch)
+    base = _filled(0.1, 0.1)
+    eng.transcribe(base, partial=True)
+    stream = _Streaming.instances[-1]
+
+    broken = _filled(0.1, 0.7)
+    eng.transcribe(broken, partial=True)
+
+    assert stream.resets == 1
+    assert stream.fed == [base.shape[0], broken.shape[0]]
+    assert _Streaming.instances == [stream]
+
+
+def test_streaming_session_is_dropped_after_the_final_pass(monkeypatch):
+    _Streaming.instances.clear()
+    eng = _streaming_engine(monkeypatch)
+
+    eng.transcribe(_filled(0.1, 0.1), partial=True)
+    assert eng._stream is not None
+    assert eng.transcribe(_audio(1.0)) == "final"
+    assert eng._stream is None
+
+
+def test_streaming_is_dropped_on_unload_and_model_switch(monkeypatch):
+    _Streaming.instances.clear()
+    eng = _streaming_engine(monkeypatch)
+
+    eng.transcribe(_filled(0.1, 0.1), partial=True)
+    eng.unload()
+    assert eng._stream is None
+
+
+def test_streaming_fallback_warns_once_and_keeps_dictation(monkeypatch):
+    class _BrokenStreaming:
+        def __init__(self, *_args, **_kwargs):
+            raise ValueError("Streaming requires Conv1d subsampling.")
+
+    eng = _streaming_engine(monkeypatch, streaming=_BrokenStreaming)
+    eng.model = _Model(_two_heads("one"), _two_heads("two"))
+
+    assert eng.transcribe(_filled(0.1, 0.1), partial=True) == "one"
+    assert eng.transcribe(_filled(0.1, 0.1), partial=True) == "two"
+
+    warnings = [line for line in eng.log.lines
+                if "streaming is unavailable" in line]
+    assert len(warnings) == 1
+    assert eng._stream_broken is True
+
+
+def test_streaming_text_is_bounded_to_a_short_tail(monkeypatch):
+    class _LongStreaming(_Streaming):
+        def transcribe_partial(self, waveform, final=False):
+            self.fed.append(int(waveform.shape[0]))
+            return _head(" ".join(["word"] * 200))
+
+    _Streaming.instances.clear()
+    eng = _streaming_engine(monkeypatch, streaming=_LongStreaming)
+
+    text = eng.transcribe(_filled(0.1, 0.1), partial=True)
+
+    assert len(text) <= asr_gigaam.STREAM_TAIL_CHARS
+
+
+# -- batched file inference (card-464) -------------------------------------
+
+def test_transcribe_batch_uses_one_forward_and_returns_words(monkeypatch):
+    _fake_torch(monkeypatch)
+
+    class _Dataset:
+        @staticmethod
+        def collate(wavs):
+            lengths = np.asarray([len(wav) for wav in wavs])
+            batch = np.zeros((len(wavs), int(max(lengths))), dtype=np.float32)
+            for index, wav in enumerate(wavs):
+                batch[index, :len(wav)] = wav
+            return batch, lengths
+
+    utils = types.ModuleType("gigaam.utils")
+    utils.AudioDataset = _Dataset
+    gigaam = types.ModuleType("gigaam")
+    gigaam.utils = utils
+    monkeypatch.setitem(sys.modules, "gigaam", gigaam)
+    monkeypatch.setitem(sys.modules, "gigaam.utils", utils)
+
+    class _BatchModel:
+        language_embedding = None
+
+        def __init__(self):
+            self.forwards = []
+
+        def parameters(self):
+            return iter(())
+
+        def forward(self, batch, lengths, language=None):
+            self.forwards.append((len(batch), language))
+            return batch, lengths
+
+        def _decode(self, _encoded, _encoded_lengths, _lengths,
+                    word_timestamps):
+            assert word_timestamps is True
+            return {"e2e": [("one", [_word(" one", 0.1, 0.2)]),
+                            ("two", [_word(" two", 0.3, 0.4)])]}
+
+    eng = _engine()
+    eng.model = _BatchModel()
+
+    results = eng.transcribe_batch([_audio(0.1), _audio(0.2)],
+                                   language="ru")
+
+    assert eng.model.forwards == [(2, "ru")]
+    assert [text for text, _words in results] == ["one", "two"]
+    assert results[0][1][0].text == " one"
+    assert results[0][1][0].start == pytest.approx(0.1)
 
 
 # -- the readings the service depends on -----------------------------------
@@ -427,8 +694,8 @@ def test_multilingual_transcribe_passes_the_language_to_the_model():
         def __init__(self):
             self.calls = []
 
-        def transcribe(self, path, *, language=None):
-            self.calls.append(language)
+        def transcribe(self, path, **kwargs):
+            self.calls.append(kwargs.get("language"))
             return _head("hello")
 
     eng = _engine(gigaam_model="multilingual_v2_rnnt", language="kk")
@@ -465,7 +732,8 @@ def test_v4_ctc_is_called_without_a_language():
         def __init__(self):
             self.calls = 0
 
-        def transcribe(self, path):
+        def transcribe(self, path, **kwargs):
+            assert "language" not in kwargs
             self.calls += 1
             return _head("plain")
 

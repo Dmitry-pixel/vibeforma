@@ -1140,7 +1140,7 @@ def test_pipe_client_without_a_service_reports_unavailable():
 def test_config_has_file_mode_limits_and_version():
     import config
 
-    assert config.VERSION == "0.5.19"
+    assert config.VERSION == "0.5.20"
     for key in ("file_roots", "file_max_mb", "file_max_s", "file_max_sync_s",
                 "job_keep_s", "file_word_timestamps"):
         assert key in config.DEFAULTS
@@ -1432,21 +1432,54 @@ def _gigaam_models_dir(tmp_path, *model_ids: str) -> str:
 
 
 class _FakeGigaEngine:
-    """Stands in for GigaAMEngine: records each window, answers per window."""
+    """Stands in for GigaAMEngine: records batches, answers per window.
 
-    def __init__(self, model_id="v4_rnnt"):
+    ``vad`` is what ``speech_intervals`` answers: None (VAD unavailable),
+    a list of speech sample ranges, or [] (no speech). ``texts`` overrides
+    the per-window answer; by default the n-th window says "phrase n".
+    """
+
+    def __init__(self, model_id="v4_rnnt", *, texts=None, words=None,
+                 vad=None):
         self.cfg = {"language": "ru", "gigaam_model": model_id}
         self.model_name = "gigaam/" + model_id
         self.calls: list = []
+        self.batches: list = []
+        self.vad_calls: list = []
+        self.vad = vad
+        self.texts = texts
+        self.words = words or {}
         self.loads = 0
 
     def load(self):
         self.loads += 1
 
+    def speech_intervals(self, audio, pad_s=0.2):
+        self.vad_calls.append((int(audio.shape[0]), pad_s))
+        return self.vad
+
+    def transcribe_batch(self, windows, *, language=None,
+                         word_timestamps=True):
+        self.batches.append(len(windows))
+        out = []
+        for window in windows:
+            self.calls.append((int(window.shape[0]), language))
+            index = len(self.calls) - 1
+            if self.texts is None:
+                text = f"phrase {len(self.calls)}"
+            else:
+                text = self.texts[index] if index < len(self.texts) else ""
+            words = self.words.get(index, []) if word_timestamps else []
+            out.append((text, words))
+        return out
+
     def transcribe(self, audio, verbose=True, *, partial=False,
                    language=None):
         self.calls.append((int(audio.shape[0]), language))
-        return f"phrase {len(self.calls)}"
+        index = len(self.calls) - 1
+        if self.texts is None:
+            return f"phrase {len(self.calls)}"
+        return self.texts[index] if index < len(self.texts) else ""
 
 
 def _gigaam_adapter(tmp_path, model_id="v4_rnnt", engine=None,
@@ -1491,12 +1524,8 @@ def test_gigaam_file_windows_a_long_wav_without_overlap(tmp_path):
 
 
 def test_gigaam_file_silent_windows_keep_the_timeline_absolute(tmp_path):
-    class _Sparse(_FakeGigaEngine):
-        def transcribe(self, audio, **kwargs):
-            self.calls.append((int(audio.shape[0]), kwargs.get("language")))
-            return "middle" if len(self.calls) == 2 else ""
-
-    engine, adapter = _gigaam_adapter(tmp_path, engine=_Sparse())
+    engine, adapter = _gigaam_adapter(
+        tmp_path, engine=_FakeGigaEngine(texts=["", "middle", ""]))
     source = _write_wav(tmp_path / "clip.wav", 70)
 
     segments = list(adapter.transcribe_file(source, language="ru"))
@@ -1504,6 +1533,7 @@ def test_gigaam_file_silent_windows_keep_the_timeline_absolute(tmp_path):
     # An empty window adds no segment but shifts nothing after it.
     assert [(round(s.start), round(s.end), s.text) for s in segments] == [
         (30, 60, "middle")]
+    assert all(s.words is None for s in segments)
 
 
 def test_gigaam_file_pause_holds_between_windows(tmp_path):
@@ -1583,9 +1613,9 @@ def test_gigaam_file_cancel_writes_no_half_files(tmp_path):
     gate = threading.Event()
 
     class _Gated(_FakeGigaEngine):
-        def transcribe(self, audio, **kwargs):
+        def transcribe_batch(self, windows, **kwargs):
             gate.wait(5)
-            return super().transcribe(audio, **kwargs)
+            return super().transcribe_batch(windows, **kwargs)
 
     engine = _Gated()
     _e, adapter = _gigaam_adapter(tmp_path, engine=engine)
@@ -1608,28 +1638,127 @@ def test_gigaam_file_cancel_writes_no_half_files(tmp_path):
         queue.shutdown()
 
 
-def test_gigaam_file_word_timestamps_and_prompt_become_job_warnings(tmp_path):
+def test_gigaam_file_word_timestamps_and_clip_are_honored(tmp_path):
     import file_jobs
-    engine, adapter = _gigaam_adapter(tmp_path)
+    from transcript import Word
+    engine = _FakeGigaEngine(
+        texts=["first one. second two."],
+        words={0: [Word(0.2, 0.8, " first"), Word(0.8, 1.2, " one."),
+                   Word(1.4, 1.8, " second"), Word(1.8, 2.2, " two.")]})
+    _eng, adapter = _gigaam_adapter(tmp_path, engine=engine)
     source = _write_wav(tmp_path / "clip.wav", 35)
     queue = file_jobs.FileJobs(dict(_GIGAAM_CFG),
                                lambda _engine_id, _model: adapter, FakeLog())
     try:
         job = queue.submit(source, formats=["srt"], engine="gigaam",
                            model="v4_rnnt", prompt="names: Forma",
-                           word_timestamps=True, clip_timestamps="2,5")
+                           word_timestamps=True, clip_timestamps="10,20")
         assert _wait(job) == "done", job.error
-        assert "word_timestamps_unavailable" in job.warnings
-        assert "prompt_unavailable" in job.warnings
-        assert "clip_timestamps_unavailable" in job.warnings
-        # The job reports the flags as absent, not as honored: cues per
-        # window still come out of the segments.
+        # Only the prompt has no GigaAM counterpart now.
+        assert job.warnings == ["prompt_unavailable"]
+        # The clip slice runs at its absolute place on the file timeline.
+        assert engine.calls == [(10 * 16000, "ru")]
+        assert [(round(s.start, 2), round(s.end, 2)) for s in job.segments] == [
+            (10.0, 20.0)]
+        assert [(round(w.start, 2), round(w.end, 2)) for w in
+                job.segments[0].words] == [
+            (10.2, 10.8), (10.8, 11.2), (11.4, 11.8), (11.8, 12.2)]
+        # SRT cuts by sentence from the words, not by the window bounds.
         srt = (tmp_path / "clip.srt").read_text(encoding="utf-8")
         assert srt.count("-->") == 2
-        assert "00:00:30,000 --> 00:00:35,000" in srt
-        assert all(s.words is None for s in job.segments)
+        assert "00:00:10,200 --> 00:00:11,200" in srt
+        assert "00:00:11,400 --> 00:00:12,200" in srt
     finally:
         queue.shutdown()
+
+
+def test_gigaam_file_clip_skips_an_empty_range(tmp_path):
+    engine, adapter = _gigaam_adapter(tmp_path)
+    source = _write_wav(tmp_path / "clip.wav", 70)
+
+    segments = list(adapter.transcribe_file(
+        source, language="ru", clip_timestamps="10,20,60,99"))
+
+    assert [(round(s.start, 2), round(s.end, 2)) for s in segments] == [
+        (10.0, 20.0), (60.0, 70.0)]
+    assert [size for size, _lang in engine.calls] == [
+        10 * 16000, 10 * 16000]
+
+
+def test_gigaam_file_vad_keeps_only_speech_ranges(tmp_path):
+    import gigaam_files
+    speech = [(5 * 16000, 10 * 16000), (40 * 16000, 45 * 16000)]
+    engine = _FakeGigaEngine(vad=speech)
+    _eng, adapter = _gigaam_adapter(tmp_path, engine=engine)
+    source = _write_wav(tmp_path / "clip.wav", 70)
+    progress: list = []
+
+    segments = list(adapter.transcribe_file(
+        source, language="ru", on_progress=progress.append))
+
+    assert [(round(s.start, 1), round(s.end, 1)) for s in segments] == [
+        (5.0, 10.0), (40.0, 45.0)]
+    assert engine.vad_calls and engine.vad_calls[0][1] == (
+        gigaam_files.GIGAAM_VAD_PAD_S)
+    assert progress == sorted(progress) and progress[-1] == 100.0
+
+
+def test_gigaam_file_without_speech_yields_nothing(tmp_path):
+    engine = _FakeGigaEngine(vad=[])
+    _eng, adapter = _gigaam_adapter(tmp_path, engine=engine)
+    source = _write_wav(tmp_path / "clip.wav", 70)
+    progress: list = []
+
+    segments = list(adapter.transcribe_file(
+        source, language="ru", on_progress=progress.append))
+
+    assert segments == []
+    assert engine.batches == []
+    assert progress == [100.0]
+
+
+def test_gigaam_file_vad_unavailable_uses_fixed_windows(tmp_path):
+    engine = _FakeGigaEngine(vad=None)
+    _eng, adapter = _gigaam_adapter(tmp_path, engine=engine)
+    source = _write_wav(tmp_path / "clip.wav", 70)
+
+    segments = list(adapter.transcribe_file(source, language="ru"))
+
+    assert [(round(s.start), round(s.end)) for s in segments] == [
+        (0, 30), (30, 60), (60, 70)]
+    assert engine.vad_calls
+
+
+def test_gigaam_file_batches_windows_up_to_eight(tmp_path):
+    import gigaam_files
+    engine, adapter = _gigaam_adapter(tmp_path)
+    source = _write_wav(tmp_path / "clip.wav", 250)
+
+    segments = list(adapter.transcribe_file(source, language="ru"))
+
+    assert len(segments) == 9
+    assert engine.batches == [gigaam_files.GIGAAM_BATCH_SIZE, 1]
+
+
+def test_gigaam_file_cancel_between_batches(tmp_path):
+    import asr
+    stop = {"on": False}
+
+    class _StopAfterBatch(_FakeGigaEngine):
+        def transcribe_batch(self, windows, **kwargs):
+            result = super().transcribe_batch(windows, **kwargs)
+            stop["on"] = True
+            return result
+
+    engine = _StopAfterBatch()
+    _eng, adapter = _gigaam_adapter(tmp_path, engine=engine)
+    source = _write_wav(tmp_path / "clip.wav", 250)
+
+    stream = adapter.transcribe_file(source, language="ru",
+                                     should_stop=lambda: stop["on"])
+    with pytest.raises(asr.AsrCancelled):
+        list(stream)
+    assert engine.batches == [8]
 
 
 def test_gigaam_file_submit_refuses_an_unknown_checkpoint(tmp_path):
