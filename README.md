@@ -32,7 +32,7 @@
   <a href="https://github.com/FormaMindPro/vibeforma/issues">Issues</a>
 </p>
 
-> **VibeForma 0.5.23** shows the VibeForma taskbar icon only while the Settings window is open (`WS_EX_APPWINDOW`) and keeps the floating HUD hidden from the taskbar (`WS_EX_TOOLWINDOW`). See [What's new](#whats-new-in-0523).
+> **VibeForma 0.5.24** adds `location.json` arbitration and `location.<pid>.json` sidecar publishing so a second or dev instance never hijacks the canonical endpoint pointer. See [What's new](#whats-new-in-0524).
 
 ## What is VibeForma
 
@@ -58,13 +58,13 @@ The same app transcribes audio and video files, including whole folders, on the 
 | Own archive | dictionary, snippets, application profiles, history (opt-in, its sound a separate opt-in, per-entry re-recognition), statistics — files next to `config.json` |
 | Price | free and open source, MIT |
 
+## What's new in 0.5.24
+
+- **`location.json` arbitration and sidecars.** When another VibeForma instance is already alive, `publish_location()` leaves the canonical `location.json` untouched and publishes `location.<pid>.json` beside it; clean shutdown removes only its own files.
+
 ## What's new in 0.5.23
 
 - **Taskbar icon only while Settings is open.** The floating HUD and subtitle overlay stay hidden from the Windows taskbar (`WS_EX_TOOLWINDOW`); the branded VibeForma taskbar button appears when Settings opens and disappears when it closes, leaving only the tray icon.
-
-## What's new in 0.5.22
-
-- **Branded taskbar and window icon.** Windows now shows the VibeForma icon in the taskbar and title bar for Settings, the HUD, onboarding, diagnostics, and dictionary dialogs (`FormaMindPro.VibeForma` `AppUserModelID` + `app/assets/icon.ico`).
 
 The full history is in [CHANGELOG.md](CHANGELOG.md) and on the [site](https://vibeforma.pro/changelog/).
 

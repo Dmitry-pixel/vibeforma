@@ -146,6 +146,158 @@ def location_path() -> str:
     return str(target)
 
 
+LOCATION_HEALTH_TIMEOUT_S = 0.5  # a live owner answers /health within this
+
+
+def _norm_dir(value: Any) -> str:
+    """One install path for comparison: absolute, normalized and case-folded."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(text))
+    except (OSError, ValueError):
+        return os.path.normcase(text)
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether a process exists.
+
+    On Windows os.kill(pid, 0) is not a liveness probe: it can terminate the
+    target. OpenProcess with the query right and the exit code is the safe
+    read; POSIX keeps the signal-0 probe.
+    """
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(
+            process_query_limited_information, 0, pid)
+        if not handle:
+            # Access denied means the process exists but is protected.
+            return kernel32.GetLastError() == 5  # ERROR_ACCESS_DENIED
+        try:
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == still_active
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _health_responds(port: Any,
+                     timeout: float = LOCATION_HEALTH_TIMEOUT_S) -> bool:
+    """Whether the location file's port answers /health (any status)."""
+    try:
+        port_num = int(port)
+    except (TypeError, ValueError):
+        return False
+    if not 0 < port_num < 65536:
+        return False
+    import http.client
+
+    conn = None
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port_num,
+                                          timeout=timeout)
+        conn.request("GET", "/health")
+        response = conn.getresponse()
+        response.read()
+        # 401 is the token gate of a live API; 200 an already-open one.
+        return response.status in (200, 401, 403)
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
+def _read_location(path: Path) -> dict[str, Any] | None:
+    """The existing file as a dict, or None when absent, empty or broken."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_location(path: Path, payload: dict[str, Any], log: Any) -> bool:
+    """Write one location file atomically; False on an OSError."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False),
+                       encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:
+        if log:
+            log.debug("location.json not written: %s", e)
+        return False
+    return True
+
+
+def _owner_alive(existing: dict[str, Any]) -> bool:
+    """Whether the instance a location file names is still answering."""
+    try:
+        pid = int(existing.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid and _pid_alive(pid):
+        return True
+    # A reused pid no longer belongs to the owner; a live /health does.
+    return _health_responds(existing.get("port"))
+
+
+def _sidecar_path(target: Path, pid: int) -> Path:
+    return target.with_name(f"{target.stem}.{pid}.json")
+
+
+def remove_location(log: Any = None, *, pid: int | None = None) -> None:
+    """Clean up on a clean exit: own sidecar, then an owned canonical file.
+
+    The canonical file goes only when it points to this instance (its pid or
+    install_dir matches); another live install's pointer is left alone.
+    """
+    target = location_path()
+    if not target:
+        return
+    own_pid = int(pid if pid is not None else os.getpid())
+    canonical = Path(target)
+    with contextlib.suppress(OSError):
+        _sidecar_path(canonical, own_pid).unlink()
+    existing = _read_location(canonical)
+    if not isinstance(existing, dict):
+        return
+    try:
+        same_pid = int(existing.get("pid") or 0) == own_pid
+    except (TypeError, ValueError):
+        same_pid = False
+    same_dir = _norm_dir(existing.get("install_dir")) == _norm_dir(INSTALL_DIR)
+    if not (same_pid or same_dir):
+        return
+    try:
+        canonical.unlink()
+    except OSError as e:
+        if log:
+            log.debug("location.json not removed: %s", e)
+
+
 def _int_limit(value: Any, default: int) -> int:
     """A numeric config limit with the API's own coercion.
 
@@ -174,6 +326,12 @@ def publish_location(log: Any = None, *, port: int | None = None,
     ``pipe`` and ``file_mode: true`` appear only once the channel is actually
     listening; before that the file says ``file_mode: false`` and names no
     pipe, so a harness never calls a channel that does not exist yet.
+
+    Arbitration: when the canonical file names a different install_dir whose
+    owner is still alive, the canonical file is left untouched and this
+    instance writes ``location.<pid>.json`` beside it (same schema). A dead
+    owner, a matching install_dir or a missing file lets this instance take
+    the canonical pointer.
     """
     target = location_path()
     if not target:
@@ -217,16 +375,24 @@ def publish_location(log: Any = None, *, port: int | None = None,
             api_engines.engine_entry(cfg, engine_id)
             for engine_id in api_engines.available(cfg)
         ]
-    try:
-        path = Path(target)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False),
-                       encoding="utf-8")
-        tmp.replace(path)
-    except OSError as e:
-        if log:
-            log.debug("location.json not written: %s", e)
+    canonical = Path(target)
+    own_pid = int(payload["pid"])
+    # Arbitration: a canonical file owned by another live install keeps the
+    # pointer; this instance publishes a sidecar beside it instead. A dead
+    # owner, a matching install_dir or a missing file lets us take it.
+    existing = _read_location(canonical)
+    owned_elsewhere = (
+        existing is not None
+        and _norm_dir(existing.get("install_dir")) != _norm_dir(INSTALL_DIR)
+        and _owner_alive(existing)
+    )
+    if owned_elsewhere:
+        _write_location(_sidecar_path(canonical, own_pid), payload, log)
+        return
+    if _write_location(canonical, payload, log):
+        # The canonical file is ours now: our own sidecar is redundant.
+        with contextlib.suppress(OSError):
+            _sidecar_path(canonical, own_pid).unlink()
 
 
 def _is_addr_in_use(error: OSError) -> bool:

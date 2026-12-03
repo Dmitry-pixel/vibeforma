@@ -1,3 +1,14 @@
+## 0.5.24 — 2026-12-03
+
+### Fixed
+- **Arbitration for `location.json` and sidecar publishing.** Before overwriting
+  the canonical `%LOCALAPPDATA%\VibeForma\location.json`, `publish_location()`
+  checks whether it belongs to another live `install_dir` (`pid` alive and/or
+  `/health` responding within 0.5 s). If another instance is alive, the new
+  instance writes a `location.<pid>.json` sidecar instead of hijacking the
+  canonical pointer. On clean shutdown, `remove_location()` removes its own
+  sidecar and removes the canonical `location.json` only if it points to itself.
+
 ## 0.5.23 — 2026-12-02
 
 ### Fixed

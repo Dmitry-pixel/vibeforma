@@ -2052,3 +2052,126 @@ def test_jobs_whisper_file_still_names_its_engine(server, service):
     assert json.loads(payload)["engine"] == "whisper"
     assert queue.submitted["engine"] == "whisper"
     assert queue.submitted["model"] == "large-v3-turbo"
+
+
+# -- location arbitration: canonical vs sidecar -----------------------------
+
+def _location_payload(install_dir, pid, port=49321):
+    return {"schema": 2, "app": "vibeforma", "install_dir": install_dir,
+            "pid": pid, "port": port, "updated": 0}
+
+
+def test_live_owner_of_another_install_gets_a_sidecar(tmp_path, monkeypatch):
+    # A dev copy starting beside a live installed copy must not steal the
+    # pointer: the canonical file stays, and the dev copy writes its own
+    # location.<pid>.json with the same schema.
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    target.parent.mkdir(parents=True)
+    canonical = _location_payload(r"C:\VibeForma", 4242)
+    target.write_text(json.dumps(canonical), encoding="utf-8")
+    dev_dir = str(tmp_path / "dev")
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(http_api, "INSTALL_DIR", dev_dir)
+    monkeypatch.setattr(http_api, "_pid_alive", lambda _pid: True)
+    monkeypatch.setattr(http_api, "_health_responds", lambda *_a, **_k: False)
+
+    http_api.publish_location(None, port=49322, api="off")
+
+    assert json.loads(target.read_text(encoding="utf-8")) == canonical
+    sidecar = target.with_name(f"location.{os.getpid()}.json")
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert payload["schema"] == 2
+    assert payload["install_dir"] == dev_dir
+    assert payload["pid"] == os.getpid()
+
+
+def test_dead_owner_lets_a_new_instance_take_the_canonical_file(
+        tmp_path, monkeypatch):
+    # A stale canonical file (dead pid, unreachable /health) is taken over.
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(_location_payload(r"C:\VibeForma", 4242)),
+                      encoding="utf-8")
+    dev_dir = str(tmp_path / "dev")
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(http_api, "INSTALL_DIR", dev_dir)
+    monkeypatch.setattr(http_api, "_pid_alive", lambda _pid: False)
+    monkeypatch.setattr(http_api, "_health_responds", lambda *_a, **_k: False)
+
+    http_api.publish_location(None, port=49322, api="off")
+
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert payload["install_dir"] == dev_dir
+    assert payload["pid"] == os.getpid()
+    assert not target.with_name(f"location.{os.getpid()}.json").exists()
+
+
+def test_clean_exit_removes_own_sidecar_and_own_canonical(tmp_path,
+                                                          monkeypatch):
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    target.parent.mkdir(parents=True)
+    dev_dir = str(tmp_path / "dev")
+    own = _location_payload(dev_dir, os.getpid())
+    target.write_text(json.dumps(own), encoding="utf-8")
+    sidecar = target.with_name(f"location.{os.getpid()}.json")
+    sidecar.write_text(json.dumps(own), encoding="utf-8")
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(http_api, "INSTALL_DIR", dev_dir)
+
+    http_api.remove_location(None)
+
+    assert not sidecar.exists()
+    assert not target.exists()
+
+
+def test_clean_exit_keeps_another_instances_canonical(tmp_path, monkeypatch):
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    target.parent.mkdir(parents=True)
+    canonical = _location_payload(r"C:\VibeForma", 4242)
+    target.write_text(json.dumps(canonical), encoding="utf-8")
+    dev_dir = str(tmp_path / "dev")
+    sidecar = target.with_name(f"location.{os.getpid()}.json")
+    sidecar.write_text(json.dumps(_location_payload(dev_dir, os.getpid())),
+                       encoding="utf-8")
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(http_api, "INSTALL_DIR", dev_dir)
+
+    http_api.remove_location(None)
+
+    assert not sidecar.exists()
+    assert json.loads(target.read_text(encoding="utf-8")) == canonical
+
+
+def test_location_files_never_carry_a_token(tmp_path, monkeypatch):
+    # The sidecar is additive, never a second place for a secret.
+    import vibeforma.http_api as http_api
+
+    target = tmp_path / "VibeForma" / "location.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(_location_payload(r"C:\VibeForma", 4242)),
+                      encoding="utf-8")
+    dev_dir = str(tmp_path / "dev")
+    monkeypatch.setattr(http_api, "location_path", lambda: str(target))
+    monkeypatch.setattr(http_api, "INSTALL_DIR", dev_dir)
+    monkeypatch.setattr(http_api, "_pid_alive", lambda _pid: True)
+    monkeypatch.setattr(http_api, "_health_responds", lambda *_a, **_k: False)
+    secret = "super-secret-token"  # noqa: S105 - a test value
+
+    http_api.publish_location(None, port=49322, api="off",
+                              cfg={"http_token": secret, "language": "ru"})
+
+    sidecar = target.with_name(f"location.{os.getpid()}.json")
+    for path in (target, sidecar):
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text)
+        assert "http_token" not in data
+        assert "token" not in data
+        assert secret not in text

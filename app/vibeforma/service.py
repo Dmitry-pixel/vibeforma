@@ -35,6 +35,7 @@ from . import (
     STATE_UPDATING,
 )
 from .actions import HistoryActions
+from .http_api import remove_location
 from .model_updates import MODEL_UPDATE_IDLE, ModelUpdateActions
 from .settings_ops import SettingsOps
 from .status import write_status
@@ -3204,3 +3205,6 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
                 self.log.debug("Esc watcher stop: %s", e)
         if self.tray:
             self.tray.stop()
+        # A clean exit retires our own discovery sidecar, and the canonical
+        # pointer only when it names this instance.
+        remove_location(self.log)
