@@ -181,7 +181,7 @@ def _pid_alive(pid: int) -> bool:
             process_query_limited_information, 0, pid)
         if not handle:
             # Access denied means the process exists but is protected.
-            return kernel32.GetLastError() == 5  # ERROR_ACCESS_DENIED
+            return bool(kernel32.GetLastError() == 5)  # ERROR_ACCESS_DENIED
         try:
             code = ctypes.c_ulong()
             if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
