@@ -3207,4 +3207,4 @@ class Service(HistoryActions, SettingsOps, UpdateActions, ModelUpdateActions):
             self.tray.stop()
         # A clean exit retires our own discovery sidecar, and the canonical
         # pointer only when it names this instance.
-        remove_location(self.log)
+        remove_location(getattr(self, "log", None))
