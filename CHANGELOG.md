@@ -1,3 +1,15 @@
+## 0.5.25 — 2026-12-04
+
+### Fixed
+- **A long continuous take keeps its text.** A chunk cut at the 30 s cap was
+  480256 samples — 938 whole frames, but 256 samples over the model's window —
+  and the decoder split it into a full 30 s window and a 256-sample remainder.
+  The feature extractor refuses a window shorter than its `n_fft` (320
+  samples), and that error aborted the whole chunk, so only the post-stop tail
+  reached the field. The cap is now 937 frames (479744 samples), and a
+  remainder at or below `n_fft` is dropped on its own while the windows before
+  it keep their text.
+
 ## 0.5.24 — 2026-12-03
 
 ### Fixed

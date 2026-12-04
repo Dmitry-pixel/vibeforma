@@ -72,6 +72,13 @@ _AUDIO = _AudioSlot()
 # into windows here and the texts are joined (the same bound as the
 # package's LONGFORM_THRESHOLD).
 MAX_WINDOW_SAMPLES = 30 * SAMPLE_RATE
+# A window must be longer than the feature extractor's n_fft or torch.stft
+# refuses it; the shipped checkpoints carry n_fft=320 (20 ms at 16 kHz). A
+# 30 s split can leave a remainder below that floor (a 30.016 s take leaves
+# 256 samples), and letting the model raise on it aborted every window before
+# it and lost the chunk. The remainder cannot hold a word, so only it is
+# dropped.
+MIN_WINDOW_SAMPLES = 320
 # Torch's own default is half the logical CPUs (24 on a 32-core machine).
 # That many threads thrashes on this model's short windows as soon as any
 # other work shares the CPU: a 12.5 s take that decodes in 1.5 s idle took
@@ -396,12 +403,30 @@ class GigaAMEngine:
         if audio.shape[0] <= 0:
             return "", []
         takes_language = getattr(self.model, "language_embedding", None) is not None
+        # The real checkpoint's own feature floor; a stand-in model without
+        # a preprocessor keeps the shipped value.
+        floor = MIN_WINDOW_SAMPLES
+        try:
+            configured = int(getattr(
+                getattr(self.model, "preprocessor", None), "n_fft", 0) or 0)
+        except (TypeError, ValueError):
+            configured = 0
+        if configured > 0:
+            floor = configured
         pieces: list[str] = []
         words: list[transcript.Word] = []
         previous = ""
         for start in range(0, int(audio.shape[0]), MAX_WINDOW_SAMPLES):
             window = np.ascontiguousarray(
                 audio[start:start + MAX_WINDOW_SAMPLES], dtype=np.float32)
+            if window.shape[0] <= floor:
+                # The tail of the split is shorter than the feature window:
+                # there is nothing to read there and no reason to fail the
+                # windows that already answered.
+                self.log.debug(
+                    "GigaAM window is shorter than the feature window; "
+                    "dropped (%d samples)", window.shape[0])
+                continue
             offset = start / float(SAMPLE_RATE)
             _AUDIO.audio = window
             try:

@@ -290,6 +290,22 @@ def test_words_of_the_second_window_are_shifted_by_thirty_seconds():
     assert words[1].end == pytest.approx(30.6)
 
 
+def test_a_remainder_shorter_than_the_feature_window_does_not_lose_the_chunk():
+    # 30 s of samples is not a whole number of 32 ms frames: a chunk cut at
+    # the cap is 480256 samples, and the split leaves a 256-sample remainder.
+    # torch.stft refuses a window that short (n_fft=320), and the error used
+    # to abort the whole chunk — every earlier window with it. The remainder
+    # holds no word, so it is dropped and the full window's text survives.
+    eng = _engine()
+    eng.model = _Model(_two_heads("first"))
+    audio = _audio(30.0 + 256 / asr_gigaam.SAMPLE_RATE)
+
+    text = eng.transcribe(audio)
+
+    assert text == "first"
+    assert len(eng.model.paths) == 1
+
+
 def test_without_word_timestamps_no_words_are_taken():
     word = _word(" w", 0.0, 0.1)
     eng = _engine()

@@ -27,6 +27,13 @@ VOICE_THRESHOLD = 0.5
 # frames into the next chunk, so a word split by the boundary is complete in
 # the next recognition; the text side removes the repeated words.
 CONTINUOUS_CHUNK_S = 30.0
+# The cap in whole frames. 30 s of samples is not a whole number of frames
+# (480000 / 512 = 937.5), so a bare sample count cuts a chunk of 938 frames
+# (480256 samples), a few samples over the model's 30 s window; the decoder
+# then splits it into a full window and a remainder too short for the feature
+# extractor to read, and that error used to lose the whole chunk. The aligned
+# cap cuts one frame earlier and keeps the overlap path unchanged.
+CONTINUOUS_CHUNK_CAP = (int(CONTINUOUS_CHUNK_S * SAMPLE_RATE) // FRAME) * FRAME
 CONTINUOUS_PAUSE_MS = 400
 CONTINUOUS_MIN_S = 1.0
 CONTINUOUS_OVERLAP_S = 0.3
@@ -743,7 +750,7 @@ class Recorder:
             # voiced frame, so no word is cut and no overlap is needed.
             self._flush_chunk(self._voice_end, 0)
             return
-        if self._chunk_samples >= int(CONTINUOUS_CHUNK_S * SAMPLE_RATE):
+        if self._chunk_samples >= CONTINUOUS_CHUNK_CAP:
             # The speaker runs on: cut at the cap and carry the tail into the
             # next chunk, so a word split here is complete in the next pass.
             self._flush_chunk(self._chunk_samples,

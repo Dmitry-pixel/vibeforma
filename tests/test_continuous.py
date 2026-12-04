@@ -131,7 +131,11 @@ def test_a_run_on_speaker_is_cut_at_the_chunk_cap_with_an_overlap():
         rec._ingest(frame)
 
     assert len(chunks) == 1
-    assert len(chunks[0]) >= int(audio.CONTINUOUS_CHUNK_S * SR)
+    assert len(chunks[0]) >= audio.CONTINUOUS_CHUNK_CAP
+    # The cap is a whole number of frames and never over the model's 30 s
+    # window: a bare sample count landed half a frame over it and the
+    # decoder's short remainder lost the whole chunk.
+    assert len(chunks[0]) <= int(audio.CONTINUOUS_CHUNK_S * SR)
     # The cut keeps the last frames for the next chunk: the word that
     # straddles the cap is complete in the next recognition.
     overlap = int(audio.CONTINUOUS_OVERLAP_S * SR)
@@ -142,7 +146,7 @@ def test_a_three_minute_take_stays_bounded_and_keeps_going():
     chunks = []
     rec = _recorder(_cfg(), chunks, _Vad())
     rec._t_start = time.monotonic() - 121.0
-    cap = int(audio.CONTINUOUS_CHUNK_S * SR) + audio.FRAME
+    cap = audio.CONTINUOUS_CHUNK_CAP + audio.FRAME
 
     _feed(rec, 180.0, 1.0)
 
